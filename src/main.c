@@ -92,7 +92,6 @@ int main(int argc, char **argv)
     char ch;
     ssize_t n;
     int result, daemon = 0;
-    /* 运营商范围由配置文件决定，缺省仅电信 */
     operator_load_config("/mnt/userdata/smsims/smsims.conf");
     if (argc == 5 && !strcmp(argv[1], "--encode")) return debug_encode(argc, argv);
     if (argc == 4 && !strcmp(argv[1], "--send")) return debug_send(argc, argv);

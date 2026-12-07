@@ -60,9 +60,6 @@ int main(void)
     assert(ims_identity_read(&sim, &identity) == 1 && restored);
     assert(ims_identity_from_imsi("460110123456789", &identity) == 0);
     assert(!strcmp(identity.domain, "ims.mnc011.mcc460.3gppnetwork.org"));
-    /* 默认仅电信，其余运营商需要先启用 */
-    assert(ims_identity_from_imsi("460011234567890", &identity) == -1);
-    operator_configure("telecom,unicom,mobile,broadnet");
     assert(ims_identity_from_imsi("460011234567890", &identity) == 0);
     assert(!strcmp(identity.domain, "ims.mnc001.mcc460.3gppnetwork.org"));
     assert(!strcmp(identity.private_identity, "460011234567890@ims.mnc001.mcc460.3gppnetwork.org"));
@@ -70,6 +67,8 @@ int main(void)
     assert(!strcmp(identity.domain, "ims.mnc006.mcc460.3gppnetwork.org"));
     assert(ims_identity_from_imsi("460091234567890", &identity) == 0);
     assert(!strcmp(identity.domain, "ims.mnc009.mcc460.3gppnetwork.org"));
+    assert(ims_identity_from_imsi("460001234567890", &identity) == -1);
+    operator_configure("telecom,unicom,mobile,broadnet");
     assert(ims_identity_from_imsi("460001234567890", &identity) == 0);
     assert(ims_identity_from_imsi("460201234567890", &identity) == -1);
     puts("ims_identity: ok");

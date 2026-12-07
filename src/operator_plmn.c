@@ -40,8 +40,10 @@ static const struct operator_entry entries[] = {
 
 #define ENTRY_COUNT (sizeof(entries) / sizeof(entries[0]))
 
-/* 默认仅电信；operators= 会整体覆盖 */
-static int enabled[OPERATOR_BROADNET + 1] = {0, 1, 0, 0, 0};
+/* Preserve the operators already supported before this change. */
+static int enabled[OPERATOR_BROADNET + 1] = {
+    [OPERATOR_TELECOM] = 1, [OPERATOR_UNICOM] = 1
+};
 
 static int has_prefix(const char *imsi, const char *const *list, size_t count)
 {
@@ -131,8 +133,10 @@ void operator_configure(const char *operators)
             }
         }
     }
-    /* 配置为空或无法识别时退回仅电信，保证程序仍可启动 */
-    if (!matched) enabled[OPERATOR_TELECOM] = 1;
+    if (!matched) {
+        enabled[OPERATOR_TELECOM] = 1;
+        enabled[OPERATOR_UNICOM] = 1;
+    }
 }
 
 void operator_enabled_text(char *out, size_t capacity)

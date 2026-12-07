@@ -60,8 +60,6 @@ int main(void)
     calls = 0; at.ipc_ready = 1; reply = "failure"; alternate_reply = "460110123456789\r\nOK\r\n";
     assert(ims_app_run(&at, password, start, NULL) == IMS_APP_OK);
     assert(calls == 2 && starts == 2 && at.ipc_ready);
-    /* 默认仅电信，联通/移动需要显式启用 */
-    operator_configure("telecom,unicom,mobile,broadnet");
     strcpy(password, "test");
     calls = 0; reply = "failure"; alternate_reply = "460011234567890\r\nOK\r\n";
     expected_imsi = "460011234567890";

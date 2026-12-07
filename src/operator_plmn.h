@@ -11,7 +11,7 @@ enum operator_kind {
     OPERATOR_BROADNET
 };
 
-/* 哪些运营商走 IMS 由 smsims.conf 的 operators= 决定；缺省仅电信 */
+/* operators= in smsims.conf overrides the Telecom and Unicom defaults. */
 int operator_supported_imsi(const char *imsi);
 enum operator_kind operator_kind_for_imsi(const char *imsi);
 const char *operator_kind_name(enum operator_kind kind);
@@ -23,7 +23,7 @@ void operator_configure(const char *operators);
 /* 生成 "telecom+unicom+mobile+broadnet" 形式的启用列表，用于日志 */
 void operator_enabled_text(char *out, size_t capacity);
 
-/* 读取配置文件（key=value 逐行），失败时保持默认（仅电信） */
+/* A missing configuration leaves the default operators enabled. */
 void operator_load_config(const char *path);
 
 #endif
