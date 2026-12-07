@@ -109,11 +109,6 @@ const char *operator_default_plmn(enum operator_kind kind)
     }
 }
 
-int operator_kind_client_flow(enum operator_kind kind)
-{
-    return kind != OPERATOR_NONE && kind != OPERATOR_TELECOM;
-}
-
 int operator_enabled(enum operator_kind kind)
 {
     if (kind <= OPERATOR_NONE || kind > OPERATOR_BROADNET) return 0;

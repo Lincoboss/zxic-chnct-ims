@@ -573,7 +573,7 @@ static int submit_report(struct runtime *r, const struct sip_message *message, e
     type = rp[0] & 7;
     reference = rp[1];
     if (!sip_reply_ok(message, r->tag, response, sizeof(response), &response_length)) {
-        if (!operator_kind_client_flow(r->kind) && (r->sms_legacy || flow != IMS_FLOW_CLIENT)) response_flow = flow;
+        if (r->sms_legacy || flow != IMS_FLOW_CLIENT) response_flow = flow;
         (void)ims_socket_send(r->esp_fd, &r->registration.transport, response_flow,
                               response, response_length);
     }
@@ -693,7 +693,7 @@ static int receive_sms(struct runtime *r, const unsigned char *data, size_t leng
         slot = &r->reports[index];
         if (!strcmp(transaction_key, slot->transaction_key)) {
             enum ims_flow response_flow = IMS_FLOW_CLIENT;
-            if (!operator_kind_client_flow(r->kind) && (r->sms_legacy || flow != IMS_FLOW_CLIENT)) {
+            if (r->sms_legacy || flow != IMS_FLOW_CLIENT) {
                 response_flow = flow; slot->response_legacy = 1;
             }
             return ims_socket_send(r->esp_fd, &r->registration.transport, response_flow,
@@ -720,7 +720,7 @@ static int receive_sms(struct runtime *r, const unsigned char *data, size_t leng
     }
     LOG("IMS SMS stored or duplicate handled.\n");
     slot->incoming_flow = flow;
-    if (!operator_kind_client_flow(r->kind) && !r->sms_legacy &&
+    if (!r->sms_legacy &&
         !sip_parse(r->incoming.report_message, r->incoming.report_message_length, &report_message) &&
         !sms_report_target(message, target, sizeof(target))) {
         snprintf(slot->fallback_call_id, sizeof(slot->fallback_call_id), "%.16s-%u-f", r->call_id, r->serial);
@@ -739,9 +739,9 @@ static int receive_sms(struct runtime *r, const unsigned char *data, size_t leng
     slot->sip_response_length = r->incoming.sip_response_length;
     slot->active = 0; r->queue_count++;
     if (ims_socket_send(r->esp_fd, &r->registration.transport,
-                        !operator_kind_client_flow(r->kind) && r->sms_legacy ? flow : IMS_FLOW_CLIENT,
+                        r->sms_legacy ? flow : IMS_FLOW_CLIENT,
                         r->incoming.sip_response, r->incoming.sip_response_length)) {
-        if (operator_kind_client_flow(r->kind) || r->sms_legacy || flow == IMS_FLOW_CLIENT ||
+        if (r->sms_legacy || flow == IMS_FLOW_CLIENT ||
             ims_socket_send(r->esp_fd, &r->registration.transport, flow,
                             r->incoming.sip_response, r->incoming.sip_response_length)) return -1;
         slot->response_legacy = 1;
