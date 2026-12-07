@@ -39,6 +39,64 @@ static void response(struct runtime *r, int code, const char *id)
     assert(report_response(r, &parsed) == 1);
 }
 
+static void submit_test(struct runtime *r, unsigned char type, unsigned char reference,
+                        const char *in_reply_to)
+{
+    char data[512];
+    struct sip_message parsed;
+    int n = snprintf(data, sizeof(data),
+        "MESSAGE sip:user@example.com SIP/2.0\r\n"
+        "Via: SIP/2.0/UDP host;branch=z9hG4bKtest\r\n"
+        "From: <sip:smsc@example.com>;tag=r\r\nTo: <sip:user@example.com>\r\n"
+        "Call-ID: submit-report\r\nCSeq: 1 MESSAGE\r\nIn-Reply-To: %s\r\n"
+        "Content-Type: application/vnd.3gpp.sms\r\nContent-Length: 4\r\n\r\n", in_reply_to);
+    assert(n > 0 && (size_t)n + 4 <= sizeof(data));
+    data[n++] = (char)type;
+    data[n++] = (char)reference;
+    data[n++] = 1;
+    data[n++] = 21;
+    assert(sip_parse(data, (size_t)n, &parsed) == 0);
+    assert(submit_report(r, &parsed, IMS_FLOW_SERVER) == 1);
+}
+
+static void test_submit_reports(struct runtime *r)
+{
+    static const char accepted[] =
+        "SIP/2.0 202 Accepted\r\nCall-ID: submit\r\nCSeq: 1 MESSAGE\r\nContent-Length: 0\r\n\r\n";
+    struct sip_message parsed;
+    char tag[8], json[128];
+
+    assert(sms_store_open(&r->db, ":memory:") == SQLITE_OK);
+    r->mo.db_id = sms_store_outgoing(r->db, "10000", "test", "7", 123456);
+    assert(r->mo.db_id > 0);
+    assert(api_query(r, r->mo.db_id, json, sizeof(json)) == 200 && strstr(json, "failed"));
+    r->mo.count = 1;
+    r->mo.active = 1;
+    r->mo.current_reference = 7;
+    strcpy(r->mo.call_id, "submit");
+    assert(api_query(r, r->mo.db_id, json, sizeof(json)) == 200 && strstr(json, "sending"));
+    assert(sip_parse(accepted, sizeof(accepted) - 1, &parsed) == 0);
+    assert(mo_response(r, &parsed) == 1 && r->mo.active && r->mo.report_deadline);
+    submit_test(r, 3, 7, "another-submit");
+    submit_test(r, 3, 8, "submit");
+    assert(r->mo.active && !r->mo.index);
+    assert(sms_store_tag(r->db, r->mo.db_id, tag, sizeof(tag)) == 0 && !strcmp(tag, "0"));
+    submit_test(r, 5, 7, "submit");
+    assert(!r->mo.active && sms_store_tag(r->db, r->mo.db_id, tag, sizeof(tag)) == 0 &&
+           !strcmp(tag, "3"));
+
+    r->mo.active = 1;
+    submit_test(r, 3, 7, "submit");
+    assert(!r->mo.active && sms_store_tag(r->db, r->mo.db_id, tag, sizeof(tag)) == 0 &&
+           !strcmp(tag, "2"));
+
+    r->mo.active = 1;
+    assert(mo_tick(r, r->mo.report_deadline) == 0);
+    assert(!r->mo.active && sms_store_tag(r->db, r->mo.db_id, tag, sizeof(tag)) == 0 &&
+           !strcmp(tag, "3"));
+    sqlite3_close(r->db);
+}
+
 int main(void)
 {
     static const char inbound[] =
@@ -68,6 +126,7 @@ int main(void)
     assert(r.sms_legacy && !r.queue_count);
     assert(receive_sms(&r, (const unsigned char *)inbound, sizeof(inbound) - 1, &parsed, IMS_FLOW_SERVER) == 0);
     assert(!strcmp(seen_identity, "sip:old@example.com") && sent_flow == IMS_FLOW_SERVER);
+    test_submit_reports(&r);
     puts("ims_sms_fallback: ok");
     return 0;
 }

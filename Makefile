@@ -176,8 +176,8 @@ build/test_ims_identity: tests/test_ims_identity.c src/ims_identity.c src/operat
 build/test_sms_receipt: tests/test_sms_receipt.c src/sms_incoming.c src/sms_report.c src/sip_message.c src/sms_receipt.c src/sms_store.c src/sms_pdu.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ -lsqlite3 -o $@
 
-build/test_ims_sms_fallback: tests/test_ims_sms_fallback.c src/sms_report.c src/sip_message.c src/sip_transaction.c src/operator_plmn.c src/sms_store.c src/sms_pdu.c src/sms_submit.c src/sms_api.c src/webpatch.c | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections tests/test_ims_sms_fallback.c src/sms_report.c src/sip_message.c src/sip_transaction.c src/operator_plmn.c src/sms_store.c src/sms_pdu.c src/sms_submit.c src/sms_api.c src/webpatch.c -lsqlite3 -Wl,--gc-sections -o $@
+build/test_ims_sms_fallback: tests/test_ims_sms_fallback.c src/ims_runtime.c src/sms_report.c src/sip_message.c src/sip_transaction.c src/operator_plmn.c src/sms_store.c src/sms_pdu.c src/sms_submit.c | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections $(filter-out src/ims_runtime.c,$^) -lsqlite3 -Wl,--gc-sections -o $@
 
 build/test_sms_report: tests/test_sms_report.c src/sms_report.c src/sip_message.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $^ -o $@

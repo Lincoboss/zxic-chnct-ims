@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -29,6 +30,7 @@
 
 #define REPORT_QUEUE_SIZE 4
 #define IMS_LOG_PATH "/tmp/zxct-ims.log"
+#define SMS_SUBMIT_REPORT_TIMEOUT_MS 60000
 
 /* 每条日志带本机时间，便于判断注册各阶段耗时 */
 static void log_line(const char *message)
@@ -102,6 +104,7 @@ struct mo_slot {
     unsigned int rp_reference, current_reference;
     sqlite3_int64 db_id;
     struct sip_transaction transaction;
+    uint64_t report_deadline;
     int count, index, ucs2, active;
 };
 
@@ -356,10 +359,19 @@ static int mo_send_segment(struct runtime *r)
     }
     memcpy(r->mo.call_id, call_id, strlen(call_id) + 1);
     r->mo.current_reference = (r->mo.rp_reference + (unsigned int)r->mo.index) & 0xff;
+    r->mo.report_deadline = 0;
     sip_tx_start(&r->mo.transaction, monotonic_ms());
     log_printf("IMS SMS segment %d/%d to %s (ref=%u).\n", r->mo.index + 1,
                r->mo.count, r->mo.number, r->mo.current_reference);
     return 0;
+}
+
+static void mo_finish(struct runtime *r, int sent)
+{
+    if (r->mo.db_id &&
+        sms_store_outgoing_tag(r->db, r->mo.db_id, sent ? "2" : "3") != SQLITE_OK)
+        LOG("Cannot save IMS SMS result.\n");
+    r->mo.active = 0;
 }
 
 static int mo_start(struct runtime *r, const char *number, const char *text)
@@ -384,20 +396,31 @@ static int mo_start(struct runtime *r, const char *number, const char *text)
     if (rc) { log_printf("IMS SMS to %s: invalid number or text.\n", number); return -1; }
     snprintf(r->mo.number, sizeof(r->mo.number), "%s", number);
     r->mo.rp_reference = random[0];
-    r->mo.index = 0; r->mo.active = 1;
+    r->mo.index = 0;
     snprintf(reference, sizeof(reference), "%u", (unsigned int)random[0]);
     display_number(number, shown, sizeof(shown));
     r->mo.db_id = sms_store_outgoing(r->db, shown, text, reference,
                                      (sqlite3_int64)time(NULL));
+    if (!r->mo.db_id) return -1;
+    r->mo.active = 1;
     log_printf("IMS SMS to %s queued (%d segment(s), %s).\n", number,
                r->mo.count, r->mo.ucs2 ? "UCS2" : "GSM7");
-    return mo_send_segment(r);
+    if (!mo_send_segment(r)) return 0;
+    mo_finish(r, 0);
+    return -1;
 }
 
 static int mo_tick(struct runtime *r, uint64_t now)
 {
     enum sip_tx_action action;
     if (!r->mo.active) return 0;
+    if (r->mo.report_deadline) {
+        if (now >= r->mo.report_deadline) {
+            LOG("IMS SMS submit report timed out.\n");
+            mo_finish(r, 0);
+        }
+        return 0;
+    }
     action = sip_tx_poll(&r->mo.transaction, now);
     if (action == SIP_TX_SEND &&
         ims_socket_send(r->esp_fd, &r->registration.transport, IMS_FLOW_CLIENT,
@@ -405,8 +428,7 @@ static int mo_tick(struct runtime *r, uint64_t now)
     if (action == SIP_TX_TIMEOUT) {
         log_printf("IMS SMS segment %d/%d: no response.\n",
                    r->mo.index + 1, r->mo.count);
-        if (r->mo.db_id) (void)sms_store_outgoing_tag(r->db, r->mo.db_id, "3");
-        r->mo.active = 0;
+        mo_finish(r, 0);
     }
     return 0;
 }
@@ -427,25 +449,13 @@ static int mo_response(struct runtime *r, const struct sip_message *message)
         return 0;
     if (line[8] < '1' || line[8] > '6' || line[9] < '0' || line[9] > '9' ||
         line[10] < '0' || line[10] > '9') return 0;
+    if (r->mo.report_deadline) return 1;
     status = (unsigned int)(line[8] - '0') * 100 + (unsigned int)(line[9] - '0') * 10 +
              (unsigned int)(line[10] - '0');
     sip_tx_response(&r->mo.transaction, status, monotonic_ms());
     if (status < 200) return 1;
     if (status < 300) {
-        if (r->mo.index + 1 < r->mo.count) {
-            r->mo.index++;
-            log_printf("IMS SMS segment %d/%d accepted (%.3s).\n",
-                       r->mo.index, r->mo.count, line + 8);
-            if (mo_send_segment(r)) {
-                if (r->mo.db_id) (void)sms_store_outgoing_tag(r->db, r->mo.db_id, "3");
-                r->mo.active = 0;
-            }
-        } else {
-            log_printf("IMS SMS to %s sent (%d segment(s)).\n",
-                       r->mo.number, r->mo.count);
-            if (r->mo.db_id) (void)sms_store_outgoing_tag(r->db, r->mo.db_id, "2");
-            r->mo.active = 0;
-        }
+        r->mo.report_deadline = monotonic_ms() + SMS_SUBMIT_REPORT_TIMEOUT_MS;
     } else {
         log_printf("IMS SMS segment %d/%d rejected (%.3s).\n",
                    r->mo.index + 1, r->mo.count, line + 8);
@@ -455,8 +465,7 @@ static int mo_response(struct runtime *r, const struct sip_message *message)
                        h->name.data, (int)(h->value.length > 200 ? 200 : h->value.length),
                        h->value.data);
         }
-        if (r->mo.db_id) (void)sms_store_outgoing_tag(r->db, r->mo.db_id, "3");
-        r->mo.active = 0;
+        mo_finish(r, 0);
     }
     return 1;
 }
@@ -487,7 +496,7 @@ static void api_status(void *context, char *json, size_t capacity)
 {
     struct runtime *r = context;
     char plmn[16];
-    int use_ims = r->registered && operator_enabled(r->kind);
+    int use_ims = r->registered && r->smsc[0] && operator_enabled(r->kind);
     plmn_text(r, plmn, sizeof(plmn));
     snprintf(json, capacity,
              "{\"operator\":\"%s\",\"mccmnc\":\"%s\",\"ims_registered\":%s,"
@@ -503,7 +512,7 @@ static int api_send(void *context, const char *number, const char *text,
                     char *json, size_t capacity)
 {
     struct runtime *r = context;
-    if (!r->registered) {
+    if (!r->registered || (!r->smsc[0] && reload_nv_smsc(r))) {
         snprintf(json, capacity, "{\"error\":\"not_registered\"}");
         return 409;
     }
@@ -544,8 +553,12 @@ static int api_query(void *context, long long id, char *json, size_t capacity)
         return 404;
     }
     if (!strcmp(tag, "2")) snprintf(json, capacity, "{\"state\":\"sent\"}");
-    else if (!strcmp(tag, "3")) snprintf(json, capacity, "{\"state\":\"failed\"}");
-    else snprintf(json, capacity, "{\"state\":\"sending\"}");
+    else if (!strcmp(tag, "3") || !strcmp(tag, "0"))
+        snprintf(json, capacity, "{\"state\":\"failed\"}");
+    else {
+        snprintf(json, capacity, "{\"error\":\"not_found\"}");
+        return 404;
+    }
     return 200;
 }
 
@@ -564,30 +577,41 @@ static int api_reregister(void *context, char *json, size_t capacity)
 /* A submit report (RP-ACK or RP-ERROR) for an earlier MESSAGE. */
 static int submit_report(struct runtime *r, const struct sip_message *message, enum ims_flow flow)
 {
+    static const char sms_type[] = "application/vnd.3gpp.sms";
     const unsigned char *rp = (const unsigned char *)message->body.data;
+    const struct sip_slice *content_type = sip_header_get(message, "content-type");
+    const struct sip_slice *in_reply_to;
     enum ims_flow response_flow = IMS_FLOW_CLIENT;
     char response[2048];
     size_t response_length = 0;
     unsigned int type, reference;
-    if (message->body.length < 2) return 0;
+    if (message->body.length < 2 || !content_type ||
+        content_type->length < sizeof(sms_type) - 1 ||
+        strncasecmp(content_type->data, sms_type, sizeof(sms_type) - 1) ||
+        (content_type->length > sizeof(sms_type) - 1 &&
+         content_type->data[sizeof(sms_type) - 1] != ';')) return 0;
     type = rp[0] & 7;
+    if (type != 3 && type != 5) return 0;
     reference = rp[1];
     if (!sip_reply_ok(message, r->tag, response, sizeof(response), &response_length)) {
-        if (r->sms_legacy || flow != IMS_FLOW_CLIENT) response_flow = flow;
-        (void)ims_socket_send(r->esp_fd, &r->registration.transport, response_flow,
-                              response, response_length);
+        if (r->sms_legacy) response_flow = flow;
+        if (ims_socket_send(r->esp_fd, &r->registration.transport, response_flow,
+                            response, response_length) && response_flow != flow)
+            (void)ims_socket_send(r->esp_fd, &r->registration.transport, flow,
+                                  response, response_length);
     }
-    if (type == 2) {
-        log_printf("IMS SMS submit report: RP-ACK (ref=%u).\n", reference);
-    } else if (type == 4) {
+    in_reply_to = sip_header_get(message, "in-reply-to");
+    if (!r->mo.active || reference != r->mo.current_reference ||
+        (in_reply_to && (in_reply_to->length != strlen(r->mo.call_id) ||
+         memcmp(in_reply_to->data, r->mo.call_id, in_reply_to->length)))) return 1;
+    if (type == 5) {
         unsigned int cause = message->body.length > 3 ? rp[3] : 0;
         log_printf("IMS SMS submit report: RP-ERROR (ref=%u, cause=%u).\n", reference, cause);
+        mo_finish(r, 0);
     } else {
-        return 0;
-    }
-    if (type == 4 && r->mo.active && reference == r->mo.current_reference) {
-        if (r->mo.db_id) (void)sms_store_outgoing_tag(r->db, r->mo.db_id, "3");
-        r->mo.active = 0;
+        log_printf("IMS SMS submit report: RP-ACK (ref=%u).\n", reference);
+        if (++r->mo.index == r->mo.count) mo_finish(r, 1);
+        else if (mo_send_segment(r)) mo_finish(r, 0);
     }
     return 1;
 }
@@ -759,13 +783,7 @@ static int process_message(struct runtime *r, const unsigned char *data, size_t 
     if (message.start_line.length >= 8 && !memcmp(message.start_line.data, "MESSAGE ", 8)) {
         LOG("IMS MESSAGE received.\n");
         if (!protected_transport) return 0;
-        if (message.body.length >= 2) {
-            unsigned int type = ((const unsigned char *)message.body.data)[0] & 7;
-            if (type == 2 || type == 4) {
-                (void)submit_report(r, &message, flow);
-                return 0;
-            }
-        }
+        if (submit_report(r, &message, flow)) return 0;
         return receive_sms(r, data, length, &message, flow);
     }
     report = protected_transport ? report_response(r, &message) : 0;
@@ -823,7 +841,7 @@ static int process_message(struct runtime *r, const unsigned char *data, size_t 
 
 static int run_connection(struct runtime *r)
 {
-    uint64_t renew_at = 0;
+    uint64_t renew_at = 0, reload_smsc_at = 0;
     struct sms_api_ops ops = { r, r->api_token, api_status, api_send, api_query,
                                api_reregister };
     if (begin_registration(r)) return -1;
@@ -860,17 +878,21 @@ static int run_connection(struct runtime *r)
             if (ims_registration_refresh(&r->registration, r->outgoing, sizeof(r->outgoing),
                                          &r->outgoing_length)) return -1;
             r->registration.transport.allow_peer_ports = 1;
-    r->register_cseq = r->registration.request.cseq;
+            r->register_cseq = r->registration.request.cseq;
             r->register_active = 1; r->register_protected = 1; renew_at = 0;
             sip_tx_start(&r->register_transaction, now);
         }
         if (r->mo.active) {
             if (mo_tick(r, now)) return -1;
-        } else if (!r->register_active && r->esp_fd >= 0) {
-            char number[32], text[256];
+        } else if (r->registered && r->esp_fd >= 0) {
+            char number[32], text[4096];
+            if (!r->smsc[0] && now >= reload_smsc_at) {
+                (void)reload_nv_smsc(r);
+                reload_smsc_at = now + 15000;
+            }
             int queued = outbox_next(number, sizeof(number), text, sizeof(text));
             if (queued < 0) LOG("IMS SMS: malformed queue line.\n");
-            else if (queued > 0 && (mo_start(r, number, text) || mo_tick(r, now))) return -1;
+            else if (queued > 0) (void)mo_start(r, number, text);
         }
         FD_ZERO(&readfds); FD_SET(r->udp_fd, &readfds);
         if (r->esp_fd >= 0) { FD_SET(r->esp_fd, &readfds); if (r->esp_fd > maxfd) maxfd = r->esp_fd; }
@@ -1023,12 +1045,15 @@ int ims_runtime_start(struct at_http *at, const char *imsi, void *context)
         } else { update_status("waiting\n"); LOG("IMS data connection unavailable; retrying.\n"); retry_delay = 5; }
         if (r->udp_fd >= 0) { close(r->udp_fd); r->udp_fd = -1; }
         if (r->esp_fd >= 0) { close(r->esp_fd); r->esp_fd = -1; }
+        r->registered = 0;
         memset(r->reports, 0, sizeof(r->reports)); r->queue_head = r->queue_count = 0;
+        if (r->mo.active) mo_finish(r, 0);
         memset(&r->mo, 0, sizeof(r->mo)); r->contact[0] = 0;
         if (failed && !stopping) sleep(retry_delay);
     }
     rc = 0;
 out:
+    if (r->mo.active) mo_finish(r, 0);
     webpatch_restore();
     if (r->api_fd >= 0) close(r->api_fd);
     ims_pdn_cleanup();
