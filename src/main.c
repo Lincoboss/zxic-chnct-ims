@@ -86,7 +86,7 @@ static int debug_send(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-    struct at_http at = {"127.0.0.1", NULL, {0}, 0, 0, 0, 0};
+    struct at_http at = {.address = "127.0.0.1"};
     char password[256];
     size_t length = 0;
     char ch;

@@ -5,7 +5,7 @@
 
 int main(int argc, char **argv)
 {
-    struct at_http client = {"127.0.0.1", NULL, {0}, 0, 0, 0, 0};
+    struct at_http client = {.address = "127.0.0.1"};
     char password[256], result[1024];
     if (argc > 1) client.address = argv[1];
     if (argc > 2) client.interface = argv[2];

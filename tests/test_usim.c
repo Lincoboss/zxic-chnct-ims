@@ -61,7 +61,7 @@ int at_http_command_on(struct at_http *at, enum at_transport transport,
 
 int main(void)
 {
-    struct at_http at = {"127.0.0.1", NULL, {0}, 0, 0, 0, 0};
+    struct at_http at = {.address = "127.0.0.1"};
     struct usim sim;
     unsigned char select[] = {0x00, 0xa4, 0x00, 0x00, 0x02, 0x6f, 0x07};
     unsigned char challenge[39] = {0x00, 0x88, 0x00, 0x81, 34, 16};

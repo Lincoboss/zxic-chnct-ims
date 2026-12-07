@@ -169,6 +169,9 @@ static int (*ipc_send_request)(int, const char *, int, int, int);
 
 static int ipc_available(void)
 {
+#ifdef ZXCT_WEB_AT
+    return 0;
+#endif
     if (ipc_send_request) return 1;
     ipc_nv = dlopen("/lib/libnvram.so", RTLD_LAZY | RTLD_GLOBAL);
     ipc_softap = ipc_nv ? dlopen("/lib/libsoftap.so", RTLD_LAZY | RTLD_GLOBAL) : NULL;
@@ -193,7 +196,8 @@ static int ipc_command(const char *command, char *result, size_t size)
     for (i = 0; i < 300; i++) {
         ssize_t length = msgrcv(queue, &response, sizeof(response.data) - 1, 0, IPC_NOWAIT | MSG_NOERROR);
 #ifdef AT_HTTP_DEBUG
-        if (length >= 0) {
+        if (length > 16) {
+            response.data[length] = 0;
             char dbg[160];
             int dn = snprintf(dbg, sizeof(dbg), "IPC len=%d ev=%02x%02x f12=%02x text=[%.40s]\n",
                               (int)length, response.data[8], response.data[9],
@@ -233,27 +237,11 @@ static int looks_like_hash(const char *s)
     return 1;
 }
 
-int at_http_login(struct at_http *client, const char *password)
+int at_http_web_login(struct at_http *client, const char *password)
 {
     char response[4096], result[64];
     char *encoded, *form;
     int rc = -1;
-    client->ipc_ready = ipc_available();
-    client->failed = 0;
-    if (client->ipc_ready) {
-        /* 内部 IPC 已可用时不再登录原厂 Web：
-           原厂登录密码只接受明文，而 NV 里存的是哈希，登录必然失败，
-           反复尝试会触发原厂后台的防爆破锁定（“你的账户被锁定”） */
-        client->http_ready = 0;
-        return 0;
-    }
-    if (looks_like_hash(password)) {
-        /* IPC 不可用、而传入的是 NV 里的密码哈希：不发起登录，
-           否则每轮重试都会累积一次失败尝试，把原厂后台锁死 */
-        client->http_ready = 0;
-        (void)write(STDERR_FILENO, "Web login skipped (hash password).\n", 35);
-        return -1;
-    }
     encoded = base64(password);
     if (!encoded) return -1;
     form = form_encode(encoded);
@@ -271,7 +259,29 @@ int at_http_login(struct at_http *client, const char *password)
         memset(form, 0, strlen(form)); free(form);
     }
     client->http_ready = !rc;
-    return client->ipc_ready || client->http_ready ? 0 : -1;
+    return rc;
+}
+
+static int web_available(struct at_http *client)
+{
+    if (client->web_pending) {
+        client->web_pending = 0;
+        (void)at_http_web_login(client, client->web_password);
+        memset(client->web_password, 0, sizeof(client->web_password));
+    }
+    return client->http_ready;
+}
+
+int at_http_login(struct at_http *client, const char *password)
+{
+    client->ipc_ready = ipc_available();
+    client->failed = 0;
+    client->http_ready = 0;
+    memset(client->web_password, 0, sizeof(client->web_password));
+    client->web_pending = *password && !looks_like_hash(password);
+    if (client->web_pending)
+        snprintf(client->web_password, sizeof(client->web_password), "%s", password);
+    return client->ipc_ready || web_available(client) ? 0 : -1;
 }
 
 static int http_command(struct at_http *client, const char *command, char *result, size_t size)
@@ -305,14 +315,22 @@ static int command_ok(const char *result)
 
 int at_http_command(struct at_http *client, const char *command, char *result, size_t size)
 {
+    int replied = 0;
+    if (size) result[0] = 0;
+    client->failed = 0;
     client->last_ipc = 0;
-    if (client->ipc_ready && !ipc_command(command, result, size) && command_ok(result)) {
-        client->last_ipc = 1;
-        return 0;
+    if (client->ipc_ready && !ipc_command(command, result, size)) {
+        replied = 1;
+        if (command_ok(result)) {
+            client->last_ipc = 1;
+            return 0;
+        }
     }
-    if (client->http_ready && !http_command(client, command, result, size) && command_ok(result))
-        return 0;
-    client->failed = 1;
+    if (web_available(client) && !http_command(client, command, result, size)) {
+        replied = 1;
+        if (command_ok(result)) return 0;
+    }
+    client->failed = !replied;
     return -1;
 }
 
@@ -320,11 +338,12 @@ int at_http_command_on(struct at_http *client, enum at_transport transport,
                        const char *command, char *result, size_t size)
 {
     int rc = -1;
+    if (size) result[0] = 0;
     client->last_ipc = 0;
     if (transport == AT_TRANSPORT_INTERNAL && client->ipc_ready) {
         rc = ipc_command(command, result, size);
         if (!rc) client->last_ipc = 1;
-    } else if (transport == AT_TRANSPORT_WEB && client->http_ready)
+    } else if (transport == AT_TRANSPORT_WEB && web_available(client))
         rc = http_command(client, command, result, size);
     return rc;
 }
@@ -337,7 +356,7 @@ int at_http_command_once(struct at_http *client, const char *command, char *resu
             client->last_ipc = 1;
             return 0;
         }
-    } else if (client->http_ready && !http_command(client, command, result, size) && command_ok(result)) {
+    } else if (web_available(client) && !http_command(client, command, result, size) && command_ok(result)) {
         return 0;
     }
     client->failed = 1;
@@ -346,15 +365,14 @@ int at_http_command_once(struct at_http *client, const char *command, char *resu
 
 int at_http_command_web(struct at_http *client, const char *command, char *result, size_t size)
 {
-    if (client->http_ready && !http_command(client, command, result, size) && command_ok(result))
+    if (web_available(client) && !http_command(client, command, result, size) && command_ok(result))
         return 0;
-    client->failed = 1;
     return -1;
 }
 
 int at_http_command_alternate(struct at_http *client, const char *command, char *result, size_t size)
 {
-    if (client->last_ipc && client->http_ready &&
+    if (client->last_ipc && web_available(client) &&
         !http_command(client, command, result, size) && command_ok(result)) return 0;
     return -1;
 }

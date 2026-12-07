@@ -14,7 +14,7 @@ CFLAGS += -std=c99 -Wall -Wextra -Werror -Wno-unused-result
 DEPFLAGS = -MMD -MP
 ARM_FLAGS = -Isrc -Icompat -std=c99 -Os -march=armv7-a -mfloat-abi=soft -fno-tree-vectorize -fno-use-linker-plugin -ffunction-sections -fdata-sections -Wl,--gc-sections
 
-.PHONY: all test arm-probes arm clean
+.PHONY: all test arm-probes arm arm-http clean
 all: build/zxct-ims
 
 build:
@@ -234,14 +234,17 @@ arm-probes: build/at_http_probe.arm build/test_sms_store.arm
 
 ARM_SOURCES = src/main.c src/ims_runtime.c src/ims_app.c src/operator_gate.c src/operator_plmn.c src/modem_info.c src/ims_pdn.c src/ims_pdn_interface.c src/ims_activate.c src/at_http.c src/usim.c src/ims_identity.c src/sip_message.c src/sip_identity.c src/sip_transaction.c src/ims_register.c src/ims_registration.c src/ims_challenge.c src/ims_security.c src/ims_transport.c src/ims_socket.c src/ims_digest.c src/esp_null.c src/udp6.c src/sms_incoming.c src/sms_report.c src/sms_receipt.c src/sms_pdu.c src/sms_store.c src/sms_submit.c src/sms_api.c src/webpatch.c $(CRYPTO_SOURCES)
 
-build/zxct-ims.arm: $(ARM_SOURCES) $(wildcard src/*.h) build/arm-include/sqlite3.h
-	$(ARM_CC) $(ARM_FLAGS) $(CRYPTO_CPPFLAGS) -Ibuild/arm-include $(ARM_SOURCES) -fno-lto -nodefaultlibs -L$(ARM_SYSROOT_LIB) -Wl,-rpath-link,$(ARM_SYSROOT_LIB) -Wl,--dynamic-linker=/lib/ld-uClibc.so.0 -Wl,--no-as-needed -l:libpthread.so.0 -l:libsqlite.so -l:libgcc_s.so.1 -l:libdl.so.0 -l:libc.so.0 -Wl,--as-needed -o $@
+build/zxct-ims-http.arm: ARM_CPPFLAGS += -DZXCT_WEB_AT
+
+build/zxct-ims.arm build/zxct-ims-http.arm: $(ARM_SOURCES) $(wildcard src/*.h) $(wildcard compat/*.h) build/arm-include/sqlite3.h
+	$(ARM_CC) $(ARM_FLAGS) $(ARM_CPPFLAGS) $(CRYPTO_CPPFLAGS) -Ibuild/arm-include $(ARM_SOURCES) -fno-lto -nodefaultlibs -L$(ARM_SYSROOT_LIB) -Wl,-rpath-link,$(ARM_SYSROOT_LIB) -Wl,--dynamic-linker=/lib/ld-uClibc.so.0 -Wl,--no-as-needed -l:libpthread.so.0 -l:libsqlite.so -l:libgcc_s.so.1 -l:libdl.so.0 -l:libc.so.0 -Wl,--as-needed -o $@
 	$(ARM_STRIP) $@
 
 build/zxct-ims.arm.gz: build/zxct-ims.arm
 	gzip -n -9 -c $< > $@
 
 arm: build/zxct-ims.arm.gz
+arm-http: build/zxct-ims-http.arm
 
 clean:
 	rm -rf build

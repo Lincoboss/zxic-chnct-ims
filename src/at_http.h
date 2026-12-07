@@ -15,10 +15,13 @@ struct at_http {
     int http_ready;
     int last_ipc;
     int failed;
+    char web_password[256];
+    int web_pending;
 };
 
-/* The password is only used to log in; the caller owns its storage. */
+/* Keep the web credential until the fallback is needed. */
 int at_http_login(struct at_http *client, const char *password);
+int at_http_web_login(struct at_http *client, const char *password);
 
 /* Try the device AT service first, then the authenticated web interface. */
 int at_http_command(struct at_http *client, const char *command,
