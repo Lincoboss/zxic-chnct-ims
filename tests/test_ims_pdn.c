@@ -6,6 +6,7 @@
 #include <time.h>
 
 static int ims_active, bad_state, incomplete_ims, activations, closed, polls, waits, no_response, begin_fails, web_succeeds, web_calls;
+static int internet_query_fails, activation_ok;
 static time_t uptime = 100;
 
 int ims_activate_begin(void) { activations++; return begin_fails ? -1 : 42; }
@@ -15,7 +16,7 @@ int ims_activate_poll(int queue)
     polls++;
     if (no_response) return 0;
     if (polls == 23) ims_active = 1;
-    return polls == 22 ? 2 : 0;
+    return polls == 22 ? (activation_ok ? 1 : 2) : 0;
 }
 void ims_activate_end(int queue) { assert(queue == 42); closed++; }
 unsigned int sleep(unsigned int seconds) { assert(seconds == 1); waits++; uptime += seconds; return 0; }
@@ -28,12 +29,16 @@ int clock_gettime(clockid_t clock, struct timespec *ts)
 
 int at_http_command(struct at_http *at, const char *command, char *out, size_t size)
 {
-    (void)at;
+    at->failed = 0;
     if (!strcmp(command, "AT+CGACT?")) {
         snprintf(out, size, bad_state ? "ERROR\r\n" :
                  ims_active ? "+CGACT: 1,1\r\n+CGACT: 3,1\r\nOK\r\n" :
                               "+CGACT: 1,1\r\n+CGACT: 3,0\r\nOK\r\n");
     } else if (!strcmp(command, "AT+CGCONTRDP=1")) {
+        if (internet_query_fails) {
+            at->failed = 1;
+            return -1;
+        }
         snprintf(out, size, "+CGCONTRDP: 1,5,\"internet\"\r\nOK\r\n");
     } else if (!strcmp(command, "AT+CGCONTRDP=3")) {
         snprintf(out, size, incomplete_ims ? "+CGCONTRDP: 3,5,\"ims\"\r\nOK\r\n" :
@@ -59,6 +64,12 @@ int main(void)
     int i;
     ims_active = 1;
     assert(ims_pdn_acquire(&at, &info) == 0 && info.cid == 3);
+    internet_query_fails = 1;
+    assert(ims_pdn_acquire(&at, &info) == 0 && info.cid == 3);
+    ims_active = 0;
+    assert(ims_pdn_acquire(&at, &info) == -1 && !at.failed && activations == 0 && web_calls == 0);
+    internet_query_fails = 0;
+    ims_active = 1;
     interfaces = tmpfile(); assert(interfaces);
     fputs("20010db8000000000000000000000009 06 40 00 80 wan3\n", interfaces);
     rewind(interfaces);
@@ -69,28 +80,28 @@ int main(void)
     assert(ims_pdn_acquire(&at, &info) == -1 && activations == 0);
     incomplete_ims = 0;
     ims_active = 0;
-    /* 轮询窗口放宽到 45 秒，这里能在窗口内完成激活 */
+    /* The same queue survives until the modem replies on the next call. */
+    assert(ims_pdn_acquire(&at, &info) == -1 && activations == 1 && !closed);
     assert(ims_pdn_acquire(&at, &info) == 0);
     assert(activations == 1 && closed == 1 && polls == 23);
     assert(ims_pdn_acquire(&at, &info) == 0 && info.cid == 3);
-    assert(activations == 1 && closed == 1 && polls == 23 && waits == 22);
+    assert(activations == 1 && closed == 1 && polls == 23 && waits == 21);
     ims_active = 0; no_response = 1; polls = 0; uptime += 61;
     for (i = 0; i < 5; i++) assert(ims_pdn_acquire(&at, &info) == -1);
-    /* 失败后 20 秒即可重试，5 次调用会各申请一次队列 */
-    assert(activations == 6 && closed == 6);
-    no_response = 0; polls = 21;
+    assert(activations == 2 && closed == 2 && web_calls == 1);
+    no_response = 0; polls = 21; activation_ok = 1;
     assert(ims_pdn_acquire(&at, &info) == 0 && info.cid == 3);
-    assert(activations == 7 && closed == 7);
+    assert(activations == 3 && closed == 3);
     ims_active = 0; no_response = 1; polls = 0; uptime += 61;
-    assert(ims_pdn_acquire(&at, &info) == -1 && activations == 8 && closed == 8);
+    assert(ims_pdn_acquire(&at, &info) == -1 && activations == 4 && closed == 3);
     ims_pdn_cleanup();
-    assert(closed == 8);
+    assert(closed == 4);
     bad_state = 1;
     assert(ims_pdn_acquire(&at, &info) == -1);
-    assert(activations == 8);
+    assert(activations == 4);
     bad_state = 0; ims_active = 0; begin_fails = 1; web_succeeds = 1; uptime += 61;
     assert(ims_pdn_acquire(&at, &info) == 0 && info.cid == 3);
-    assert(activations == 9 && web_calls == 1);
+    assert(activations == 5 && web_calls == 2);
     puts("ims_pdn: ok");
     return 0;
 }

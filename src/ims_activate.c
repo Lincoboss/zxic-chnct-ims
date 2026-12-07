@@ -50,7 +50,10 @@ int ims_activate_begin(void)
             queue = msgget((key_t)key, IPC_CREAT | IPC_EXCL | 0600);
             if (queue >= 0 || errno != EEXIST) break;
         }
-        if (queue >= 0) (void)send_request(key, command, (int)strlen(command), 60, 1);
+        if (queue >= 0 && send_request(key, command, (int)strlen(command), 60, 1) < 0) {
+            ims_activate_end(queue);
+            queue = -1;
+        }
     }
     if (atutils) dlclose(atutils);
     if (softap) dlclose(softap);
