@@ -11,7 +11,7 @@ enum operator_kind {
     OPERATOR_BROADNET
 };
 
-/* operators= in smsims.conf overrides the Telecom and Unicom defaults. */
+/* operators= in smsims.conf overrides the four enabled operators. */
 int operator_supported_imsi(const char *imsi);
 enum operator_kind operator_kind_for_imsi(const char *imsi);
 const char *operator_kind_name(enum operator_kind kind);

@@ -26,7 +26,7 @@
   - 联通 `46001/46006/46009`
   - 移动 `46000/46002/46004/46007/46008`
   - 广电 `46015`
-- `operators=` 配置整体覆盖启用列表。未配置或无法识别时默认启用电信、联通。
+- `operators=` 配置整体覆盖启用列表。未配置或无法识别时默认启用电信、联通、移动和广电。
 - 短信接收回执按当前连接的结果选择路径，主路径被拒绝或超时后尝试原有路径。
 - 提供 `operator_default_plmn()`，用于身份域名回退。
 
@@ -146,7 +146,7 @@
 | `test_usim.c` | 覆盖逻辑通道编码探测、基本通道及 `P2=0x0C` 回退。 |
 | `test_ims_pdn.c` | 覆盖跨轮询保留队列、活跃上下文探测和 Web 激活回退。 |
 | `test_ims_sms_fallback.c` | 覆盖 SIP `202`、匹配 RP 回执、发送失败和超时。 |
-| `test_modem_info.c` / `test_ims_identity.c` / `test_ims_app.c` | 覆盖电信和联通默认可用，并按配置启用移动及广电。 |
+| `test_modem_info.c` / `test_ims_identity.c` / `test_ims_app.c` | 覆盖四网默认启用、显式限制和未知运营商。 |
 
 ## 8. 验证结果
 
@@ -165,7 +165,7 @@
 
 1. 本项目的 SQLite 仍是动态链接（`-l:libsqlite.so`），与 `smsims` 的内置/随包/精简三模式打包不同；如果需要静态 SQLite 产物，应继续使用 `smsims/build-ims.sh`。
 2. 发送功能是新增链路，依赖网络接受 `RP-DATA over IMS`；失败会记录在 `/tmp/zxct-ims.log`。
-3. 移动、广电没有实卡验证记录，需要显式启用。
+3. 中国移动已有实卡 IMS 注册记录，中国广电仍需实卡验证。
 4. 页面注入依赖固件页面结构（`smslist.js`、`statusBar.js`）；页面改版时注入会失效，但不影响 IMS 收短信。
 5. 旧版本可能残留 `/etc_ro/web/index.html` 挂载和 `webui.sh/js`；卸载脚本已保留兜底清理。
 

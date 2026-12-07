@@ -67,9 +67,8 @@ int main(void)
     assert(!strcmp(identity.domain, "ims.mnc006.mcc460.3gppnetwork.org"));
     assert(ims_identity_from_imsi("460091234567890", &identity) == 0);
     assert(!strcmp(identity.domain, "ims.mnc009.mcc460.3gppnetwork.org"));
-    assert(ims_identity_from_imsi("460001234567890", &identity) == -1);
-    operator_configure("telecom,unicom,mobile,broadnet");
     assert(ims_identity_from_imsi("460001234567890", &identity) == 0);
+    assert(ims_identity_from_imsi("460151234567890", &identity) == 0);
     assert(ims_identity_from_imsi("460201234567890", &identity) == -1);
     puts("ims_identity: ok");
     return 0;

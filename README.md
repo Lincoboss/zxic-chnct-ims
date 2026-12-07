@@ -14,7 +14,7 @@
 
 ---
 
-项目默认启用中国电信和中国联通。可以在 `/mnt/userdata/smsims/smsims.conf` 中用 `operators=telecom,unicom,mobile,broadnet` 配置启用列表。移动和广电适配仍需实卡验证。
+项目默认启用中国电信、中国联通、中国移动和中国广电。可在 `/mnt/userdata/smsims/smsims.conf` 中用 `operators=` 缩小启用范围，例如 `operators=telecom,unicom`。中国移动已在一台设备上验证 IMS 注册，中国广电仍需实卡验证。
 
 SIM 命令优先尝试 ZSIM，再尝试 CSIM。每种格式依次尝试设备内部 AT 和原厂 Web AT，身份读取成功后固定使用选中的通路。AKA 鉴权遇到接口故障时，程序会结束当前注册并用下一候选等待新的网络挑战。明确的鉴权拒绝和同步失败不会触发切换。无线驻网和频段选择由调制解调器处理。
 

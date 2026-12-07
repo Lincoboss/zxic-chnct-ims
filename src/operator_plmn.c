@@ -40,10 +40,8 @@ static const struct operator_entry entries[] = {
 
 #define ENTRY_COUNT (sizeof(entries) / sizeof(entries[0]))
 
-/* Preserve the operators already supported before this change. */
-static int enabled[OPERATOR_BROADNET + 1] = {
-    [OPERATOR_TELECOM] = 1, [OPERATOR_UNICOM] = 1
-};
+/* A zero mask enables all supported operators by default. */
+static unsigned int configured_operators;
 
 static int has_prefix(const char *imsi, const char *const *list, size_t count)
 {
@@ -112,26 +110,16 @@ const char *operator_default_plmn(enum operator_kind kind)
 int operator_enabled(enum operator_kind kind)
 {
     if (kind <= OPERATOR_NONE || kind > OPERATOR_BROADNET) return 0;
-    return enabled[kind];
+    return !configured_operators || (configured_operators & (1u << kind));
 }
 
 void operator_configure(const char *operators)
 {
     size_t i;
-    int matched = 0;
-    memset(enabled, 0, sizeof(enabled));
-    if (operators) {
-        for (i = 0; i < ENTRY_COUNT; i++) {
-            if (has_token(operators, entries[i].name)) {
-                enabled[entries[i].kind] = 1;
-                matched = 1;
-            }
-        }
-    }
-    if (!matched) {
-        enabled[OPERATOR_TELECOM] = 1;
-        enabled[OPERATOR_UNICOM] = 1;
-    }
+    configured_operators = 0;
+    for (i = 0; i < ENTRY_COUNT; i++)
+        if (has_token(operators, entries[i].name))
+            configured_operators |= 1u << entries[i].kind;
 }
 
 void operator_enabled_text(char *out, size_t capacity)
@@ -140,7 +128,7 @@ void operator_enabled_text(char *out, size_t capacity)
     if (!out || !capacity) return;
     out[0] = 0;
     for (i = 0; i < ENTRY_COUNT; i++) {
-        if (!enabled[entries[i].kind]) continue;
+        if (!operator_enabled(entries[i].kind)) continue;
         if (used && used + 1 < capacity) out[used++] = '+';
         if (used + strlen(entries[i].name) >= capacity) break;
         snprintf(out + used, capacity - used, "%s", entries[i].name);
