@@ -26,34 +26,35 @@
   - 联通 `46001/46006/46009`
   - 移动 `46000/46002/46004/46007/46008`
   - 广电 `46015`
-- `operators=` 配置整体覆盖启用列表；未配置或无法识别时**默认仅电信**。
-- `operator_kind_client_flow()` 把“联通特例”抽象为“非电信即客户端流”：电信继续走原厂回包路径，其余走自建 IPSec 客户端流。
+- `operators=` 配置整体覆盖启用列表。未配置或无法识别时默认启用电信、联通。
+- 短信接收回执按当前连接的结果选择路径，主路径被拒绝或超时后尝试原有路径。
 - 提供 `operator_default_plmn()`，用于身份域名回退。
 
 ### 2.2 IMS 发短信（`sms_submit.c/.h`、`sms_pdu.c`、`sms_store.c`）
 
 - 新增 MO 发送链路：号码 BCD、GSM7/UCS2 编码、8-bit UDH 长短信拆分、RP-DATA 组包、SIP MESSAGE 构造（带 `+g.3gpp.smsip`）。
-- `ims_runtime.c` 新增 `mo_slot` 状态机：多段顺序发送、超时、2xx 成功、非 2xx 失败、RP-ACK/RP-ERROR 解析。
+- `ims_runtime.c` 新增 `mo_slot` 状态机，按序发送每段。SIP `2xx` 后等待 `RP-ACK`，收到后才推进到下一段。SIP 拒绝、`RP-ERROR`、超时或连接中断会结束此次发送并记录失败。
 - 发送记录写入 `sms` 表：`Tag=0` 发送中、`2` 成功、`3` 失败；`GET /send/<id>` 可查询状态。
 - 短信中心：优先 `smsims.conf` 的 `smsc=`，否则读取 `nv get sms_center_num`。
 - 新增离线编码工具：`zxct-ims --encode <sca> <number> <text>`。
 
 ### 2.3 JSON API（`sms_api.c/.h`）
 
-- 默认监听 `0.0.0.0:18765`：
+- 监听 `br0` 的 IPv4 地址。默认端口 `18765` 被占时依次尝试到 `18772`：
   - `GET /status`：注册状态、运营商、短信能力
   - `POST /send`：提交发送
   - `GET /send/<id>`：查询发送状态
   - `POST /reregister`：触发重新注册
-- 鉴权：`?token=` 或 `X-Auth-Token`；未配置时自动生成并写回 `smsims.conf`。
+- 写操作与发送状态查询通过 `X-Auth-Token` 鉴权。持久令牌可在 `smsims.conf` 配置，网页通过 `POST /auth` 使用原厂后台密码换取短期令牌。
 - 配置项：`api_port`、`api_token`、`webinject`、`web_sms_js`、`sms_db`。
 
 ### 2.4 页面注入（`webpatch.c/.h`）
 
-- 运行时通过 bind mount 把补丁覆盖到原厂页面，原文件不改动，重启还原：
+- 运行时通过 bind mount 覆盖原厂页面，优先使用独立脚本：
   - `/etc_ro/web/js/sms/smslist.js`：短信页发送入口
   - `/etc_ro/web/js/status/statusBar.js`：IMS 状态徽标，点击重新注册
-- 注册成功后注入，进程退出还原；同时兜底卸载旧版 `device_info.js` 挂载。
+- 独立脚本不可用时使用原厂 `index.html`。等原厂页面加载短信服务后检查发送接口。IMS 不可用时沿用原厂发送。进程退出时卸载本次创建的页面挂载。
+- 安装和启动时识别并移除旧版首页挂载，恢复过程可在无 SIM 时完成。
 - 替代原 `ui_server` 的独立状态页和“重试注册”按钮。
 
 ## 3. 设备兼容修复
@@ -61,8 +62,8 @@
 ### 3.1 `usim.c`
 
 - 固件不支持 `AT+CCHO` 时不再放弃 ZSIM，改用基本通道继续。
-- ZSIM 的逻辑通道改由第 3 个参数传入，APDU 的 CLA 保持 `0x00`；只有 CSIM 才把通道写进 CLA（原实现两者都写，F32 Pro/U10L 无响应）。
-- SELECT MF 必须返回 `9000` 才算成功，避免 `6B00` 误判。
+- ZSIM 优先探测原有 CLA 逻辑通道格式，失败时尝试通过第 3 个参数传入通道，再降到基本通道。
+- SELECT MF 接受 `9000`、`61xx` 和 `9Fxx`，`6B00` 不作为成功。
 - U15 只接受 `P2=0x0C`：`P2=0x04` 失败后重试 `0x0C`。
 - 重试前重置响应缓冲区容量；`+ZSIM/+CSIM` 第 3 个参数接受 `0` 或回显的通道号。
 
@@ -70,19 +71,19 @@
 
 - SELECT MF、选 AID、选文件在 `P2=0x04` 失败后用 `P2=0x0C` 重试。
 - `P2=0x0C` 不返回 FCI 时改用 `AT+CRSM=192,<id>` 读取。
-- ISIM 身份不可用时回退 IMSI 推导身份（U15 固件限制）。
+- ISIM 身份不可用时，先确认可切回 USIM，再用 IMSI 推导身份。
 - 身份生成前校验运营商是否启用。
 
 ### 3.3 `at_http.c`
 
 - IPC AT 回复事件兼容 `0x152f / 0x1530 / 0x1531`。
-- IPC 已可用时跳过原厂 Web 登录；密码是 64 位哈希且 IPC 不可用时直接跳过，避免触发防爆破锁定。
+- 优先内部 IPC，命令失败时再尝试原厂 Web AT。NV 中的 64 位十六进制哈希不会作为登录密码提交给原厂后台。
 - 消息队列 key 从高到低扫描（`4659 → 4402`）。
 
 ### 3.4 `ims_pdn.c` / `ims_activate.c`
 
 - PDP 探测/激活失败时记录模组原始回复。
-- 激活重试间隔 `60s → 20s`；`ZPDPACT` 轮询窗口 `20s → 45s`；超时后销毁队列，下次重新申请 key。
+- 激活重试间隔为 20 秒。IPC 激活在多轮探测间保留同一队列，最长等待 90 秒。仅在没有现成或状态不明的活跃 IMS 上下文时，IPC 不能完成激活后才尝试 Web AT。
 - `ZPDPACT` 事件兼容 `0x1530 / 0x1531`。
 
 ## 4. 其他源码改动
@@ -122,7 +123,7 @@
 - `install.sh`、`deploy/install-autostart.sh`、`deploy/host-windows.ps1`、`tools/package-release.py`：不再推送/打包 `webui.sh`、`webui.js`。
 - 删除 `deploy/webui.sh`、`deploy/webui.js`。
 - `deploy/uninstall-autostart.sh` 保留 `umount /etc_ro/web/index.html` 和清理旧文件，用于老版本升级兜底。
-- `compat/http-at/main.c`：去掉 `ui_server.h` 和 `--webui` 分支，保持兼容变体可编译。
+- `tools/build-http-arm.sh` 改用 `make arm-http`，沿用相同 IMS 实现，通过原厂 Web 发送 AT 命令。
 
 ## 6. 构建适配
 
@@ -142,11 +143,10 @@
 
 | 测试 | 调整原因 |
 |---|---|
-| `test_usim.c` | SELECT MF 现在要求 `9000`；ZSIM 通道改到第 3 参数、CLA 保持 `0x00`；CCHO 不可用时继续基本通道；新增 `P2=0x0C` 回退用例。 |
-| `test_ims_pdn.c` | 激活重试间隔 `20s`、轮询窗口 `45s`，队列申请/释放次数随行为变化。 |
-| `test_modem_info.c` | 默认仅电信；新增 `operators=` 全开后的四运营商断言。 |
-| `test_ims_identity.c` | 默认仅电信；启用全部运营商后再验证联通/移动域名生成。 |
-| `test_ims_app.c` | 默认仅电信；显式启用后再验证联通 IMSI。 |
+| `test_usim.c` | 覆盖逻辑通道编码探测、基本通道及 `P2=0x0C` 回退。 |
+| `test_ims_pdn.c` | 覆盖跨轮询保留队列、活跃上下文探测和 Web 激活回退。 |
+| `test_ims_sms_fallback.c` | 覆盖 SIP `202`、匹配 RP 回执、发送失败和超时。 |
+| `test_modem_info.c` / `test_ims_identity.c` / `test_ims_app.c` | 覆盖电信和联通默认可用，并按配置启用移动及广电。 |
 
 ## 8. 验证结果
 
@@ -159,13 +159,13 @@
   - `build/zxct-ims.arm.gz` 约 52 KB
 - `sh -n`：`install.sh` 与 `deploy/*.sh` 语法检查通过（去除工作区 CRLF 后检查）。
 
-说明：本次只做源码整合与主机/交叉编译验证，**未在真实设备上部署或重启验证**；页面注入、IPC、NV 自启等仍需设备实测。
+无 SIM 棒子已验证两种 ARM 构建的无卡预检、离线 UCS2 编码、API 端口回退和鉴权，以及原厂首页的注入和恢复。IMS 注册、网络收发和重启自启动仍需实机验证。
 
 ## 9. 兼容性与风险
 
 1. 本项目的 SQLite 仍是动态链接（`-l:libsqlite.so`），与 `smsims` 的内置/随包/精简三模式打包不同；如果需要静态 SQLite 产物，应继续使用 `smsims/build-ims.sh`。
 2. 发送功能是新增链路，依赖网络接受 `RP-DATA over IMS`；失败会记录在 `/tmp/zxct-ims.log`。
-3. 移动、广电没有实卡验证记录，代码路径与联通一致。
+3. 移动、广电没有实卡验证记录，需要显式启用。
 4. 页面注入依赖固件页面结构（`smslist.js`、`statusBar.js`）；页面改版时注入会失效，但不影响 IMS 收短信。
 5. 旧版本可能残留 `/etc_ro/web/index.html` 挂载和 `webui.sh/js`；卸载脚本已保留兜底清理。
 
