@@ -131,6 +131,8 @@ struct runtime {
     int udp_fd, esp_fd, register_active, register_protected, sms_legacy;
     enum operator_kind kind;
     int api_fd, registered, webinject, reregister;
+    unsigned int api_auth_failures;
+    uint64_t api_auth_retry_at;
     unsigned short api_port;
     char api_token[65], web_js[256];
 };
@@ -508,6 +510,41 @@ static void api_status(void *context, char *json, size_t capacity)
              SMS_SUBMIT_MAX_SEGMENTS * 67);
 }
 
+static int api_authorize(void *context, const char *password)
+{
+    struct runtime *r = context;
+    struct at_http web = {.address = r->at->address, .interface = r->at->interface};
+    uint64_t now = monotonic_ms();
+    FILE *nv;
+    char stored[256] = "";
+    int ok = 0;
+    if (now < r->api_auth_retry_at) return 0;
+    nv = popen("nv get admin_Password", "r");
+    if (nv) {
+        if (fgets(stored, sizeof(stored), nv)) {
+            stored[strcspn(stored, "\r\n")] = 0;
+            if (strlen(stored) == 64 &&
+                strspn(stored, "0123456789abcdefABCDEF") == 64) {
+                /* The firmware must verify its own password hash. */
+                if (strlen(password) != 64 ||
+                    strspn(password, "0123456789abcdefABCDEF") != 64)
+                    ok = !at_http_web_login(&web, password);
+            } else {
+                ok = *stored && !strcmp(stored, password);
+            }
+        }
+        pclose(nv);
+    }
+    memset(stored, 0, sizeof(stored));
+    memset(&web, 0, sizeof(web));
+    if (ok) r->api_auth_failures = 0;
+    else if (++r->api_auth_failures >= 5) {
+        r->api_auth_failures = 0;
+        r->api_auth_retry_at = now + 300000;
+    }
+    return ok;
+}
+
 static int api_send(void *context, const char *number, const char *text,
                     char *json, size_t capacity)
 {
@@ -521,7 +558,7 @@ static int api_send(void *context, const char *number, const char *text,
         return 409;
     }
     if (!number[0] || !text[0] || strlen(number) + 1 > sizeof(r->mo.number) ||
-        strlen(text) > 2048) {
+        strlen(text) >= 4096) {
         snprintf(json, capacity, "{\"error\":\"invalid_request\"}");
         return 400;
     }
@@ -814,12 +851,6 @@ static int process_message(struct runtime *r, const unsigned char *data, size_t 
         r->registered = 1;
         if (usim_registered(&r->usim)) LOG("Cannot save SIM candidate.\n");
         update_status("registered\n");
-        if (r->api_fd >= 0) {
-            if (webpatch_apply(r->api_token, r->api_port, r->webinject, r->web_js))
-                LOG("SMS web page patch failed; keeping the original page.\n");
-            else if (r->webinject)
-                log_printf("Web pages patched: SMS sending + IMS status (%s).\n", r->web_js);
-        }
         log_printf("IMS identity: %s (IMPU %s).\n",
                    r->registration.associated_uri[0] ? r->registration.associated_uri : "(none)",
                    r->identity.public_identity);
@@ -839,11 +870,38 @@ static int process_message(struct runtime *r, const unsigned char *data, size_t 
     return 0;
 }
 
+static void update_management(struct runtime *r, int port_explicit)
+{
+    if (r->api_fd >= 0) return;
+    r->api_fd = sms_api_open(&r->api_port, port_explicit);
+    if (r->api_fd >= 0) {
+        log_printf("SMS API listening on br0:%u.\n", (unsigned int)r->api_port);
+        if (r->webinject && webpatch_apply(r->api_port, r->web_js))
+            LOG("No compatible IMS web page could be patched.\n");
+    }
+}
+
+static void wait_retry(struct runtime *r, int seconds)
+{
+    struct sms_api_ops ops = {r, r->api_token, api_status, api_send, api_query,
+                              api_reregister, api_authorize};
+    uint64_t deadline = monotonic_ms() + (uint64_t)seconds * 1000;
+    while (!stopping && !r->reregister && monotonic_ms() < deadline) {
+        fd_set readfds;
+        struct timeval timeout = {1, 0};
+        FD_ZERO(&readfds);
+        if (r->api_fd >= 0) FD_SET(r->api_fd, &readfds);
+        if (select(r->api_fd + 1, &readfds, NULL, NULL, &timeout) > 0)
+            sms_api_process(r->api_fd, &ops);
+    }
+    r->reregister = 0;
+}
+
 static int run_connection(struct runtime *r)
 {
     uint64_t renew_at = 0, reload_smsc_at = 0;
     struct sms_api_ops ops = { r, r->api_token, api_status, api_send, api_query,
-                               api_reregister };
+                               api_reregister, api_authorize };
     if (begin_registration(r)) return -1;
     for (;;) {
         fd_set readfds;
@@ -982,14 +1040,13 @@ int ims_runtime_start(struct at_http *at, const char *imsi, void *context)
     r->kind = operator_kind_for_imsi(imsi);
     if (r->kind == OPERATOR_NONE) r->kind = OPERATOR_TELECOM;
     struct sms_api_config config;
+    (void)mkdir("/mnt/userdata/smsims", 0700);
     sms_api_config_load(&config, "/mnt/userdata/smsims/smsims.conf");
     {
         snprintf(r->api_token, sizeof(r->api_token), "%s", config.token);
         r->api_port = config.port;
         r->webinject = config.webinject;
         snprintf(r->web_js, sizeof(r->web_js), "%s", config.web_js);
-        r->api_fd = sms_api_open(config.port);
-        if (r->api_fd < 0) LOG("SMS API: cannot listen; page injection disabled.\n");
     }
     if (usim_open(&r->usim, at)) { LOG("Cannot open the SIM application.\n"); goto out; }
     for (;;) {
@@ -1003,6 +1060,7 @@ int ims_runtime_start(struct at_http *at, const char *imsi, void *context)
     load_smsc(r);
     while (!stopping) {
         int failed = 1;
+        update_management(r, config.port_explicit);
         if (!r->smsc[0]) (void)reload_nv_smsc(r);
         int retry_delay = 15;
         FILE *interfaces = NULL;
@@ -1049,7 +1107,7 @@ int ims_runtime_start(struct at_http *at, const char *imsi, void *context)
         memset(r->reports, 0, sizeof(r->reports)); r->queue_head = r->queue_count = 0;
         if (r->mo.active) mo_finish(r, 0);
         memset(&r->mo, 0, sizeof(r->mo)); r->contact[0] = 0;
-        if (failed && !stopping) sleep(retry_delay);
+        if (failed && !stopping) wait_retry(r, retry_delay);
     }
     rc = 0;
 out:

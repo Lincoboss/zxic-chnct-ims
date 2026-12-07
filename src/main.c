@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int debug_encode(int argc, char **argv)
@@ -73,6 +74,7 @@ static int debug_send(int argc, char **argv)
         (void)write(STDERR_FILENO, usage, sizeof(usage) - 1);
         return 2;
     }
+    (void)mkdir("/mnt/userdata/smsims", 0700);
     file = fopen(SMS_SUBMIT_OUTBOX, "a");
     if (!file) {
         static const char failed[] = "Cannot open the IMS sending queue.\n";

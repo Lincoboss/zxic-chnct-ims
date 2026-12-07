@@ -14,10 +14,12 @@ struct sms_api_ops {
     int (*query)(void *context, long long id, char *json, size_t capacity);
     /* Asks the runtime to drop the current IMS connection and register again. */
     int (*reregister)(void *context, char *json, size_t capacity);
+    int (*authorize)(void *context, const char *password);
 };
 
 struct sms_api_config {
     unsigned short port;
+    int port_explicit;
     char token[65];
     int webinject;
     char web_js[256];
@@ -28,8 +30,8 @@ struct sms_api_config {
 /* Load api_port/api_token/webinject/web_sms_js from the daemon config.
  * A random token is generated and appended when the file has none. */
 int sms_api_config_load(struct sms_api_config *config, const char *path);
-int sms_api_open(unsigned short port);
-/* Accepts and serves pending requests without blocking the IMS loop. */
+int sms_api_open(unsigned short *port, int port_explicit);
+/* Serve at most one pending request per IMS loop iteration. */
 void sms_api_process(int fd, const struct sms_api_ops *ops);
 
 #endif

@@ -1,6 +1,8 @@
+#define _GNU_SOURCE
 #include "webpatch.h"
 
 #include <errno.h>
+#include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,27 +10,26 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define PATCH_MARKER "ZXCT_IMS_SEND_PATCH_V1"
-#define STATUS_MARKER "ZXCT_IMS_STATUS_PATCH_V1"
-#define PATCH_COPY "/mnt/userdata/smsims/web/smslist.js"
-#define STATUS_COPY "/mnt/userdata/smsims/web/statusBar.js"
-#define PATCH_SOURCE "/etc_ro/web/js/sms/smslist.js"
+#define PATCH_MARKER "ZXCT_IMS_WEB_PATCH_V2"
+#define SMS_SOURCE "/etc_ro/web/js/sms/smslist.js"
 #define STATUS_SOURCE "/etc_ro/web/js/status/statusBar.js"
-/* 旧版注入目标，仅用于卸载时兜底还原 */
-#define STATUS_SOURCE_OLD "/etc_ro/web/js/status/device_info.js"
-#define PATCH_DIR "/mnt/userdata/smsims/web"
+#define BUNDLED_STATUS "/etc_ro/web/js/status/device_info.js"
+#define INDEX_SOURCE "/etc_ro/web/index.html"
+#define LEGACY_INDEX_COPY "/tmp/zxct-ims-index.html"
+#define PATCH_DIR "/tmp/zxct-ims-web.XXXXXX"
 
-/* Appended to the vendor SMS script. It only acts when the daemon reports IMS. */
 static const char patch_script[] =
 "\n;/*" PATCH_MARKER "*/"
-"\n(function () {"
-"\n    var API = location.protocol + \"//\" + location.hostname + \":%u\";"
-"\n    var TOKEN = \"%s\";"
-"\n    function call(method, path, body, cb) {"
+"\n(function (api, sms, status) {"
+"\n    var token = '';"
+"\n    var tokenExpires = 0;"
+"\n    function call(method, path, body, cb, password) {"
 "\n        var x = new XMLHttpRequest();"
-"\n        x.open(method, API + path + (path.indexOf(\"?\") < 0 ? \"?\" : \"&\") +"
-"\n            \"token=\" + encodeURIComponent(TOKEN), true);"
-"\n        x.setRequestHeader(\"Content-Type\", \"application/x-www-form-urlencoded\");"
+"\n        x.open(method, api + path, true);"
+"\n        x.timeout = 5000;"
+"\n        if (body) x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');"
+"\n        if (password) x.setRequestHeader('X-IMS-Password', encodeURIComponent(password));"
+"\n        else if (token) x.setRequestHeader('X-Auth-Token', token);"
 "\n        x.onreadystatechange = function () {"
 "\n            if (x.readyState !== 4) return;"
 "\n            var data = null;"
@@ -37,238 +38,208 @@ static const char patch_script[] =
 "\n        };"
 "\n        x.send(body || null);"
 "\n    }"
-"\n    call(\"GET\", \"/status\", null, function (code, st) {"
-"\n        if (code !== 200 || !st || !st.use_ims) return;"
-"\n        require([\"service\"], function (svc) {"
-"\n            if (!svc || svc.__imsSendPatched) return;"
+"\n    function login(action, success, fail) {"
+"\n        var password = window.prompt('请输入原厂后台密码以' + action);"
+"\n        if (!password) { fail(); return; }"
+"\n        call('POST', '/auth', null, function (code, res) {"
+"\n            if (code !== 200 || !res || !res.token) { fail(); return; }"
+"\n            token = res.token;"
+"\n            tokenExpires = Date.now() + 60000;"
+"\n            success();"
+"\n        }, password);"
+"\n    }"
+"\n    function installSms() {"
+"\n        if (!require.defined('service')) return false;"
+"\n        require(['service'], function (svc) {"
+"\n            if (!svc || typeof svc.sendSMS !== 'function' || svc.__imsSendPatched) return;"
+"\n            var vendorSend = svc.sendSMS;"
 "\n            svc.__imsSendPatched = true;"
 "\n            svc.sendSMS = function (opts, ok, fail) {"
-"\n                function stop() { if (fail) fail({ errorText: \"send_fail_try_again\" }); }"
-"\n                if (!opts || !opts.number || !opts.message) { stop(); return; }"
-"\n                var body = \"number=\" + encodeURIComponent(opts.number) +"
-"\n                    \"&text=\" + encodeURIComponent(opts.message);"
-"\n                call(\"POST\", \"/send\", body, function (code2, res) {"
-"\n                    if (code2 !== 200 || !res || !res.id) { stop(); return; }"
-"\n                    var tries = 0;"
-"\n                    var timer = setInterval(function () {"
-"\n                        if (++tries > 120) { clearInterval(timer); stop(); return; }"
-"\n                        call(\"GET\", \"/send/\" + res.id, null, function (code3, r) {"
-"\n                            if (code3 !== 200 || !r) return;"
-"\n                            if (r.state === \"sent\") { clearInterval(timer); if (ok) ok({}); }"
-"\n                            else if (r.state === \"failed\") { clearInterval(timer); stop(); }"
-"\n                        });"
-"\n                    }, 500);"
+"\n                var args = arguments, self = this;"
+"\n                function stop() {"
+"\n                    var cb = fail || ok;"
+"\n                    if (cb) cb({errorType: 'sendFail', errorText: 'send_fail_try_again'});"
+"\n                }"
+"\n                function authorize() { login('发送 IMS 短信', send, stop); }"
+"\n                function send() {"
+"\n                    var body = 'number=' + encodeURIComponent(opts.number) + '&text=' + encodeURIComponent(opts.message);"
+"\n                    call('POST', '/send', body, function (code, res) {"
+"\n                        if (code === 401) { token = ''; authorize(); return; }"
+"\n                        if (code === 409 && res && res.error === 'not_registered') { vendorSend.apply(self, args); return; }"
+"\n                        if (code !== 200 || !res || !res.id) { stop(); return; }"
+"\n                        var until = Date.now() + (res.segments || 1) * 95000;"
+"\n                        function poll() {"
+"\n                            if (Date.now() > until) { stop(); return; }"
+"\n                            call('GET', '/send/' + res.id, null, function (status, r) {"
+"\n                                if (status === 401 || (r && r.state === 'failed')) stop();"
+"\n                                else if (r && r.state === 'sent') { if (ok) ok({result: 'success'}); }"
+"\n                                else setTimeout(poll, 500);"
+"\n                            });"
+"\n                        }"
+"\n                        setTimeout(poll, 500);"
+"\n                    });"
+"\n                }"
+"\n                if (!opts || !opts.number || !opts.message) return vendorSend.apply(self, args);"
+"\n                call('GET', '/status', null, function (code, st) {"
+"\n                    if (code !== 200 || !st || !st.use_ims) vendorSend.apply(self, args);"
+"\n                    else if (Date.now() < tokenExpires) send();"
+"\n                    else authorize();"
 "\n                });"
 "\n            };"
-"\n        });"
-"\n    });"
-"\n})();\n";
-
-/* Appended to the vendor status-bar script: adds an IMS badge right after the
- * signal icon. Clicking it asks for re-registration. */
-static const char status_script[] =
-"\n;/*" STATUS_MARKER "*/"
-"\n(function () {"
-"\n    var API = location.protocol + \"//\" + location.hostname + \":%u\";"
-"\n    var TOKEN = \"%s\";"
-"\n    var ID = \"zxct-ims-status\";"
-"\n    function paint(el, color) {"
-"\n        el.style.borderColor = color;"
-"\n        el.style.color = color;"
-"\n        el.textContent = \"IMS\";"
-"\n        el.setAttribute(\"tipTitle\", \"点击重新注册 IMS\");"
-"\n        if (el.hasAttribute(\"title\")) el.removeAttribute(\"title\");"
+"\n        }, function () {});"
+"\n        return true;"
 "\n    }"
-"\n    function showTip(el) {"
-"\n        if (el._tip) return;"
-"\n        var tip = document.createElement(\"div\");"
-"\n        tip.className = \"tooltip in\";"
-"\n        tip.appendChild(document.createTextNode(\n"
-"\n            el.getAttribute(\"tipTitle\") || \"\"));"
-"\n        document.body.appendChild(tip);"
-"\n        tip.style.position = \"absolute\";"
-"\n        tip.style.display = \"block\";"
-"\n        tip.style.zIndex = \"9999\";"
-"\n        var r = el.getBoundingClientRect();"
-"\n        tip.style.left = (r.left + window.pageXOffset +"
-"\n            (r.width - tip.offsetWidth) / 2) + \"px\";"
-"\n        tip.style.top = (r.bottom + window.pageYOffset + 5) + \"px\";"
-"\n        el._tip = tip;"
-"\n    }"
-"\n    function hideTip(el) {"
-"\n        if (el._tip) { el._tip.parentNode.removeChild(el._tip); el._tip = null; }"
-"\n    }"
-"\n    function ensure() {"
-"\n        var bar = document.getElementById(\"statusBar\");"
-"\n        var sig = document.getElementById(\"signal_strength\");"
-"\n        var el = document.getElementById(ID);"
-"\n        if (el) return el;"
-"\n        if (!bar) return null;"
-"\n        el = document.createElement(\"span\");"
-"\n        el.id = ID;"
-"\n        el.className = \"zxct-ims-status\";"
-"\n        el.style.cssText = \"margin-left:4px;padding:0 3px;font-size:12px;\" +"
-"\n            \"font-weight:700;line-height:16px;border:1px solid #9aa5b1;border-radius:3px;\" +"
-"\n            \"color:#9aa5b1;cursor:pointer;vertical-align:middle;\";"
-"\n        el.appendChild(document.createTextNode(\"IMS\"));"
-"\n        el.setAttribute(\"tipTitle\", \"点击重新注册 IMS\");"
-"\n        el.onmouseenter = function () { showTip(el); };"
-"\n        el.onmouseleave = function () { hideTip(el); };"
-"\n        el.onclick = function () {"
-"\n            if (el._busy) return;"
-"\n            el._busy = true;"
-"\n            paint(el, \"#d98b0b\");"
-"\n            var x = new XMLHttpRequest();"
-"\n            x.open(\"POST\", API + \"/reregister?token=\" +"
-"\n                encodeURIComponent(TOKEN), true);"
-"\n            x.setRequestHeader(\"Content-Type\", \"application/x-www-form-urlencoded\");"
-"\n            x.onreadystatechange = function () {"
-"\n                if (x.readyState === 4) el._busy = false;"
+"\n    function updateStatus() {"
+"\n        var bar = document.getElementById('statusBar') || document.querySelector('.device_info_container');"
+"\n        var el = document.getElementById('zxct-ims-status');"
+"\n        if (!bar) return;"
+"\n        if (!el) {"
+"\n            el = document.createElement('button');"
+"\n            el.id = 'zxct-ims-status';"
+"\n            el.type = 'button';"
+"\n            el.textContent = 'IMS';"
+"\n            el.title = '重新注册 IMS';"
+"\n            el.style.cssText = 'margin-left:4px;padding:0 3px;font-size:12px;border:1px solid;border-radius:3px';"
+"\n            el.onclick = function () {"
+"\n                login('重新注册 IMS', function () {"
+"\n                    call('POST', '/reregister', null, function (code) {"
+"\n                        if (code !== 200) window.alert('无法重新注册 IMS，请检查设备状态。');"
+"\n                    });"
+"\n                }, function () {});"
 "\n            };"
-"\n            x.send(\"action=1\");"
-"\n        };"
-"\n        if (sig && sig.parentNode === bar) bar.insertBefore(el, sig.nextSibling);"
-"\n        else bar.appendChild(el);"
-"\n        return el;"
+"\n            bar.appendChild(el);"
+"\n        }"
+"\n        call('GET', '/status', null, function (code, st) {"
+"\n            el.style.color = code === 200 && st && st.ims_registered ? '#1f9d55' : '#9aa5b1';"
+"\n        });"
 "\n    }"
-"\n    function poll() {"
-"\n        var el = ensure();"
-"\n        if (!el) return;"
-"\n        var x = new XMLHttpRequest();"
-"\n        x.open(\"GET\", API + \"/status?token=\" + encodeURIComponent(TOKEN), true);"
-"\n        x.onreadystatechange = function () {"
-"\n            if (x.readyState !== 4) return;"
-"\n            var st = null;"
-"\n            try { st = JSON.parse(x.responseText); } catch (e) { }"
-"\n            if (x.status !== 200) paint(el, \"#9aa5b1\");"
-"\n            else if (st && st.ims_registered) paint(el, \"#1f9d55\");"
-"\n            else paint(el, \"#9aa5b1\");"
-"\n        };"
-"\n        x.send(null);"
+"\n    function init() {"
+"\n        if (sms && typeof require === 'function' && typeof require.defined === 'function' && !installSms()) {"
+"\n            var waitForService = setInterval(function () {"
+"\n                if (installSms()) clearInterval(waitForService);"
+"\n            }, 500);"
+"\n        }"
+"\n        if (status) {"
+"\n            updateStatus();"
+"\n            setInterval(updateStatus, 5000);"
+"\n        }"
 "\n    }"
-"\n    ensure();"
-"\n    poll();"
-"\n    setInterval(function () { ensure(); poll(); }, 5000);"
-"\n})();\n";
+"\n    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);"
+"\n    else init();"
+"\n})('http://' + location.hostname + ':%u', %d, %d);";
 
-static char mounted_targets[4][256];
-static int mounted_count;
+static char patch_dir[sizeof(PATCH_DIR)];
+static char mounted_targets[3][256];
+static size_t mounted_count;
 
 static int mounted_path(const char *target)
 {
     FILE *file = fopen("/proc/mounts", "r");
     char line[512], device[256], directory[256];
-    if (!file) return 0;
+    int found = 0;
+    if (!file) return -1;
     while (fgets(line, sizeof(line), file)) {
-        if (sscanf(line, "%255s %255s", device, directory) != 2) continue;
-        if (!strcmp(directory, target)) {
-            fclose(file);
-            return 1;
+        if (sscanf(line, "%255s %255s", device, directory) == 2 &&
+            !strcmp(directory, target)) {
+            found = 1;
+            break;
         }
     }
     fclose(file);
-    return 0;
-}
-
-static void remember_target(const char *target)
-{
-    int i;
-    for (i = 0; i < mounted_count; i++)
-        if (!strcmp(mounted_targets[i], target)) return;
-    if (mounted_count < (int)(sizeof(mounted_targets) / sizeof(mounted_targets[0])))
-        snprintf(mounted_targets[mounted_count++], sizeof(mounted_targets[0]), "%s",
-                 target);
+    return found;
 }
 
 int webpatch_restore(void)
 {
-    int i, rc = 0;
-    for (i = 0; i < mounted_count; i++)
-        if (mounted_path(mounted_targets[i]) &&
-            umount2(mounted_targets[i], MNT_DETACH))
-            rc = -1;
-    mounted_count = 0;
-    /* 兜底：进程重启前残留的挂载 */
-    if (mounted_path(PATCH_SOURCE) && umount2(PATCH_SOURCE, MNT_DETACH))
-        rc = -1;
-    if (mounted_path(STATUS_SOURCE) && umount2(STATUS_SOURCE, MNT_DETACH))
-        rc = -1;
-    /* 旧版注入在 device_info.js，升级后要一起还原 */
-    if (mounted_path(STATUS_SOURCE_OLD) && umount2(STATUS_SOURCE_OLD, MNT_DETACH))
-        rc = -1;
+    char copy[96];
+    int rc = 0;
+    while (mounted_count) {
+        mounted_count--;
+        if (umount2(mounted_targets[mounted_count], MNT_DETACH)) rc = -1;
+        snprintf(copy, sizeof(copy), "%s/%u", patch_dir, (unsigned int)mounted_count);
+        unlink(copy);
+    }
+    if (*patch_dir) rmdir(patch_dir);
+    patch_dir[0] = 0;
     return rc;
 }
 
-static int apply_patch(const char *source, const char *copy, const char *marker,
-                       const char *script, const char *token,
-                       unsigned short port)
+static int patch_page(const char *source, unsigned short port, int sms, int status, int html)
 {
+    char copy[96], mirror[96] = "", *data = NULL, *tail;
+    const char *input = source;
+    const char *before = html ? "\n<script>\n" : "", *after = html ? "</script>\n" : "\n";
     FILE *file;
     long length;
-    char *data, *output;
-    int written, tail;
-
-    if (mounted_path(source)) {
-        remember_target(source);
-        return 0;
+    int rc = -1, ok, is_mounted;
+    struct stat current, legacy;
+    if (mounted_count >= sizeof(mounted_targets) / sizeof(mounted_targets[0]) ||
+        strlen(source) >= sizeof(mounted_targets[0])) return -1;
+    is_mounted = mounted_path(source);
+    if (is_mounted) {
+        if (is_mounted < 0 || !html || stat(source, &current) ||
+            stat(LEGACY_INDEX_COPY, &legacy) || current.st_dev != legacy.st_dev ||
+            current.st_ino != legacy.st_ino) return -1;
+        /* Bind the directory to read the vendor index under our older file mount. */
+        snprintf(mirror, sizeof(mirror), "%s/vendor", patch_dir);
+        if (mkdir(mirror, 0700)) return -1;
+        if (mount("/etc_ro/web", mirror, NULL, MS_BIND, NULL)) {
+            rmdir(mirror);
+            return -1;
+        }
+        snprintf(copy, sizeof(copy), "%s/vendor/index.html", patch_dir);
+        input = copy;
     }
-    file = fopen(source, "rb");
-    if (!file) return -1;
+    file = fopen(input, "rb");
+    if (!file) goto out;
     if (fseek(file, 0, SEEK_END) || (length = ftell(file)) <= 0 ||
-        length > 1024 * 1024 || fseek(file, 0, SEEK_SET)) {
-        fclose(file);
-        return -1;
-    }
-    data = malloc((size_t)length + strlen(script) + 256);
-    if (!data) {
-        fclose(file);
-        return -1;
-    }
-    if (fread(data, 1, (size_t)length, file) != (size_t)length) {
-        fclose(file);
-        free(data);
-        return -1;
-    }
-    fclose(file);
+        length > 1024 * 1024 || fseek(file, 0, SEEK_SET)) goto read_done;
+    data = malloc((size_t)length + 1);
+    if (!data || fread(data, 1, (size_t)length, file) != (size_t)length) goto read_done;
     data[length] = 0;
-    if (strstr(data, marker)) goto overlay;
-    output = data + length;
-    tail = snprintf(output, strlen(script) + 256, script, port, token ? token : "");
-    if (tail < 0) {
-        free(data);
-        return -1;
-    }
-    (void)mkdir(PATCH_DIR, 0755);
-    file = fopen(copy, "wb");
-    if (!file) {
-        free(data);
-        return -1;
-    }
-    written = fwrite(data, 1, (size_t)length + (size_t)tail, file) ==
-              (size_t)length + (size_t)tail ? 0 : -1;
+    tail = html ? strcasestr(data, "</body>") : data + length;
+    if (html && !tail) tail = strcasestr(data, "</html>");
+    if (!tail || strstr(data, PATCH_MARKER)) goto read_done;
     fclose(file);
-    if (written) {
-        free(data);
-        return -1;
+
+    snprintf(copy, sizeof(copy), "%s/%u", patch_dir, (unsigned int)mounted_count);
+    file = fopen(copy, "wb");
+    if (!file) goto out;
+    ok = fwrite(data, 1, (size_t)(tail - data), file) == (size_t)(tail - data) &&
+         fputs(before, file) != EOF && fprintf(file, patch_script, port, sms, status) >= 0 &&
+         fputs(after, file) != EOF &&
+         fwrite(tail, 1, (size_t)((data + length) - tail), file) == (size_t)((data + length) - tail);
+    if (fclose(file) || !ok || mount(copy, source, NULL, MS_BIND, NULL)) {
+        unlink(copy);
+        goto out;
     }
-overlay:
+    snprintf(mounted_targets[mounted_count++], sizeof(mounted_targets[0]), "%s", source);
+    rc = 0;
+    goto out;
+read_done:
+    fclose(file);
+out:
+    if (*mirror) {
+        umount2(mirror, MNT_DETACH);
+        rmdir(mirror);
+    }
     free(data);
-    if (mount(copy, source, NULL, MS_BIND, NULL)) return -1;
-    remember_target(source);
-    return 0;
+    return rc;
 }
 
-int webpatch_apply(const char *token, unsigned short port, int enabled,
-                   const char *source)
+int webpatch_apply(unsigned short port, const char *source)
 {
-    int rc = 0;
+    int sms, status;
+    if (mounted_count) return 0;
+    memcpy(patch_dir, PATCH_DIR, sizeof(patch_dir));
+    if (!mkdtemp(patch_dir)) { patch_dir[0] = 0; return -1; }
 
-    if (!enabled) return webpatch_restore();
-    if (!source || source[0] != '/') source = PATCH_SOURCE;
-    if (apply_patch(source, PATCH_COPY, PATCH_MARKER, patch_script, token, port))
-        rc = -1;
-    if (apply_patch(STATUS_SOURCE, STATUS_COPY, STATUS_MARKER, status_script,
-                    token, port))
-        rc = -1;
-    return rc;
+    if (!source || !*source) source = SMS_SOURCE;
+    sms = !patch_page(source, port, 1, 0, 0);
+    status = !patch_page(STATUS_SOURCE, port, 0, 1, 0) ||
+             !patch_page(BUNDLED_STATUS, port, 0, 1, 0);
+    if ((!sms || !status) && !patch_page(INDEX_SOURCE, port, !sms, !status, 1))
+        return 0;
+    if (!mounted_count) webpatch_restore();
+    return sms && status ? 0 : -1;
 }
