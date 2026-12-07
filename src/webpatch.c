@@ -149,6 +149,17 @@ static int mounted_path(const char *target)
     return found;
 }
 
+int webpatch_remove_legacy(void)
+{
+    struct stat current, legacy;
+    int mounted;
+    if (stat(LEGACY_INDEX_COPY, &legacy) || stat(INDEX_SOURCE, &current) ||
+        current.st_dev != legacy.st_dev || current.st_ino != legacy.st_ino) return 0;
+    mounted = mounted_path(INDEX_SOURCE);
+    if (mounted <= 0) return mounted;
+    return umount2(INDEX_SOURCE, 0);
+}
+
 int webpatch_restore(void)
 {
     char copy[96];
@@ -166,31 +177,14 @@ int webpatch_restore(void)
 
 static int patch_page(const char *source, unsigned short port, int sms, int status, int html)
 {
-    char copy[96], mirror[96] = "", *data = NULL, *tail;
-    const char *input = source;
+    char copy[96], *data = NULL, *tail;
     const char *before = html ? "\n<script>\n" : "", *after = html ? "</script>\n" : "\n";
     FILE *file;
     long length;
-    int rc = -1, ok, is_mounted;
-    struct stat current, legacy;
+    int rc = -1, ok;
     if (mounted_count >= sizeof(mounted_targets) / sizeof(mounted_targets[0]) ||
-        strlen(source) >= sizeof(mounted_targets[0])) return -1;
-    is_mounted = mounted_path(source);
-    if (is_mounted) {
-        if (is_mounted < 0 || !html || stat(source, &current) ||
-            stat(LEGACY_INDEX_COPY, &legacy) || current.st_dev != legacy.st_dev ||
-            current.st_ino != legacy.st_ino) return -1;
-        /* Bind the directory to read the vendor index under our older file mount. */
-        snprintf(mirror, sizeof(mirror), "%s/vendor", patch_dir);
-        if (mkdir(mirror, 0700)) return -1;
-        if (mount("/etc_ro/web", mirror, NULL, MS_BIND, NULL)) {
-            rmdir(mirror);
-            return -1;
-        }
-        snprintf(copy, sizeof(copy), "%s/vendor/index.html", patch_dir);
-        input = copy;
-    }
-    file = fopen(input, "rb");
+        strlen(source) >= sizeof(mounted_targets[0]) || mounted_path(source) != 0) return -1;
+    file = fopen(source, "rb");
     if (!file) goto out;
     if (fseek(file, 0, SEEK_END) || (length = ftell(file)) <= 0 ||
         length > 1024 * 1024 || fseek(file, 0, SEEK_SET)) goto read_done;
@@ -219,10 +213,6 @@ static int patch_page(const char *source, unsigned short port, int sms, int stat
 read_done:
     fclose(file);
 out:
-    if (*mirror) {
-        umount2(mirror, MNT_DETACH);
-        rmdir(mirror);
-    }
     free(data);
     return rc;
 }

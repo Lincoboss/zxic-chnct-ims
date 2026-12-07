@@ -3,6 +3,7 @@
 #include "operator_gate.h"
 #include "operator_plmn.h"
 #include "sms_submit.h"
+#include "webpatch.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -94,12 +95,19 @@ int main(int argc, char **argv)
     char ch;
     ssize_t n;
     int result, daemon = 0;
+    if (argc == 2 && !strcmp(argv[1], "--restore-vendor-web")) {
+        if (!webpatch_remove_legacy()) return 0;
+        perror("Cannot restore the vendor web page");
+        return 1;
+    }
     operator_load_config("/mnt/userdata/smsims/smsims.conf");
     if (argc == 5 && !strcmp(argv[1], "--encode")) return debug_encode(argc, argv);
     if (argc == 4 && !strcmp(argv[1], "--send")) return debug_send(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--daemon")) daemon = 1;
     else if (argc == 2 && !strcmp(argv[1], "--check-sim")) { }
     else if (argc != 1) return 1;
+    if ((daemon || argc == 1) && webpatch_remove_legacy())
+        perror("Cannot restore the vendor web page");
     while (length + 1 < sizeof(password)) {
         n = read(STDIN_FILENO, &ch, 1);
         if (n < 0 && errno == EINTR) continue;

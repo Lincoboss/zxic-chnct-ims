@@ -28,4 +28,18 @@ if [ "$(nv get need_support_sms)" = no ]; then
 fi
 nv save
 sync
+if [ -f /tmp/zxct-ims-index.html ]; then
+    (
+        if [ -f /mnt/userdata/zxct-ims.gz ]; then
+            repair_dir=/tmp/zxct-ims-repair.$$
+            (umask 077; mkdir "$repair_dir") || exit 1
+            repair=$repair_dir/zxct-ims
+            trap 'rm -f "$repair"; rmdir "$repair_dir"' 0
+            gunzip -c /mnt/userdata/zxct-ims.gz > "$repair" && chmod 700 "$repair" || exit 1
+        else
+            repair=/mnt/userdata/zxct-ims
+        fi
+        "$repair" --restore-vendor-web
+    ) || exit 1
+fi
 echo "Startup entry installed; it will run after the next reboot."
