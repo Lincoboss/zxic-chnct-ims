@@ -64,8 +64,13 @@ static void test_submit_reports(struct runtime *r)
     static const char accepted[] =
         "SIP/2.0 202 Accepted\r\nCall-ID: submit\r\nCSeq: 1 MESSAGE\r\nContent-Length: 0\r\n\r\n";
     struct sip_message parsed;
-    char tag[8], json[128];
+    char tag[8], json[128], smsc[32];
 
+    assert(!parse_csca("\r\n+CSCA: \"+8613800000000\",145\r\nOK\r\n", smsc));
+    assert(!strcmp(smsc, "+8613800000000"));
+    assert(!parse_csca("+CSCA: \"8613800000000\",145", smsc));
+    assert(!strcmp(smsc, "+8613800000000"));
+    assert(parse_csca("+CSCA: \"\",129\r\nOK\r\n", smsc) == -1);
     assert(sms_store_open(&r->db, ":memory:") == SQLITE_OK);
     r->mo.db_id = sms_store_outgoing(r->db, "10000", "test", "7", 123456);
     assert(r->mo.db_id > 0);

@@ -289,6 +289,27 @@ static int reload_nv_smsc(struct runtime *r)
     return 0;
 }
 
+static int parse_csca(const char *response, char smsc[32])
+{
+    const char *line = strstr(response, "+CSCA:");
+    char number[24];
+    unsigned int type;
+    if (!line || sscanf(line + 6, " \"%23[+0-9]\" , %u", number, &type) != 2 ||
+        !valid_smsc(number)) return -1;
+    snprintf(smsc, 32, "%s%s", type == 145 && number[0] != '+' ? "+" : "", number);
+    return 0;
+}
+
+static void load_modem_smsc(struct runtime *r)
+{
+    char response[256];
+    int previous_failure = r->at->failed;
+    if (r->smsc[0] || !reload_nv_smsc(r)) return;
+    if (!at_http_command(r->at, "AT+CSCA?", response, sizeof(response)) &&
+        !parse_csca(response, r->smsc)) LOG("SMS service centre loaded from modem.\n");
+    r->at->failed = previous_failure;
+}
+
 static void load_smsc(struct runtime *r)
 {
     char line[256];
@@ -305,7 +326,7 @@ static void load_smsc(struct runtime *r)
         fclose(file);
     }
     if (!r->smsc[0]) (void)reload_nv_smsc(r);
-    if (!r->smsc[0]) LOG("Cannot read the SMS service centre; will retry on send.\n");
+    if (!r->smsc[0]) LOG("No SMS service centre in config or NV; will query the modem.\n");
 }
 
 static void build_contact(struct runtime *r)
@@ -847,6 +868,7 @@ static int process_message(struct runtime *r, const unsigned char *data, size_t 
         return -1;
     }
     if (event == IMS_REG_REGISTERED) {
+        if (!r->registered) load_modem_smsc(r);
         r->register_active = 0;
         r->registered = 1;
         if (usim_registered(&r->usim)) LOG("Cannot save SIM candidate.\n");

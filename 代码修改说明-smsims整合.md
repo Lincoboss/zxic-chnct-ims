@@ -35,7 +35,7 @@
 - 新增 MO 发送链路：号码 BCD、GSM7/UCS2 编码、8-bit UDH 长短信拆分、RP-DATA 组包、SIP MESSAGE 构造（带 `+g.3gpp.smsip`）。
 - `ims_runtime.c` 新增 `mo_slot` 状态机，按序发送每段。SIP `2xx` 后等待 `RP-ACK`，收到后才推进到下一段。SIP 拒绝、`RP-ERROR`、超时或连接中断会结束此次发送并记录失败。
 - 发送记录写入 `sms` 表：`Tag=0` 发送中、`2` 成功、`3` 失败；`GET /send/<id>` 可查询状态。
-- 短信中心：优先 `smsims.conf` 的 `smsc=`，否则读取 `nv get sms_center_num`。
+- 短信中心依次读取 `smsims.conf` 的 `smsc=`、NV 的 `sms_center_num` 和调制解调器的 `AT+CSCA?`。
 - 新增离线编码工具：`zxct-ims --encode <sca> <number> <text>`。
 
 ### 2.3 JSON API（`sms_api.c/.h`）
