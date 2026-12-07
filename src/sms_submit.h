@@ -4,8 +4,6 @@
 #include "sip_message.h"
 #include <stddef.h>
 
-/* Debug queue watched by the daemon: one "number<TAB>text" line per message. */
-#define SMS_SUBMIT_OUTBOX "/mnt/userdata/smsims/outbox"
 #define SMS_SUBMIT_MAX_SEGMENTS 5
 #define SMS_SUBMIT_SEGMENT_SIZE 224
 

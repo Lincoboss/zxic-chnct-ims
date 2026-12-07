@@ -9,6 +9,7 @@
 #include "sip_transaction.h"
 #include "sms_api.h"
 #include "sms_incoming.h"
+#include "sms_outbox.h"
 #include "sms_store.h"
 #include "webpatch.h"
 #include "sms_submit.h"
@@ -376,10 +377,6 @@ static int mo_send_segment(struct runtime *r)
         LOG("IMS SMS: cannot build the MESSAGE.\n");
         return -1;
     }
-    {
-        int fd = open("/tmp/zxct-ims.mo", O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd >= 0) { (void)write(fd, r->mo.packet, r->mo.length); close(fd); }
-    }
     memcpy(r->mo.call_id, call_id, strlen(call_id) + 1);
     r->mo.current_reference = (r->mo.rp_reference + (unsigned int)r->mo.index) & 0xff;
     r->mo.report_deadline = 0;
@@ -461,7 +458,6 @@ static int mo_response(struct runtime *r, const struct sip_message *message)
     const struct sip_slice *id, *cseq;
     const char *line = message->start_line.data;
     unsigned int status;
-    size_t i;
     if (!r->mo.active) return 0;
     if (message->start_line.length < 12 || memcmp(line, "SIP/2.0 ", 8)) return 0;
     id = sip_header_get(message, "call-id");
@@ -482,12 +478,6 @@ static int mo_response(struct runtime *r, const struct sip_message *message)
     } else {
         log_printf("IMS SMS segment %d/%d rejected (%.3s).\n",
                    r->mo.index + 1, r->mo.count, line + 8);
-        for (i = 0; i < message->header_count && i < 24; i++) {
-            const struct sip_header *h = &message->headers[i];
-            log_printf("  %.*s: %.*s\n", (int)(h->name.length > 40 ? 40 : h->name.length),
-                       h->name.data, (int)(h->value.length > 200 ? 200 : h->value.length),
-                       h->value.data);
-        }
         mo_finish(r, 0);
     }
     return 1;
@@ -671,50 +661,6 @@ static int submit_report(struct runtime *r, const struct sip_message *message, e
         if (++r->mo.index == r->mo.count) mo_finish(r, 1);
         else if (mo_send_segment(r)) mo_finish(r, 0);
     }
-    return 1;
-}
-
-/* Fetch one line from the debug sending queue; returns 1 when a line was read. */
-static int outbox_next(char *number, size_t number_capacity,
-                       char *text, size_t text_capacity)
-{
-    char buffer[4096], *line, *end, *tab, *rest;
-    ssize_t n;
-    size_t keep, number_length, text_length;
-    int fd = open(SMS_SUBMIT_OUTBOX, O_RDWR);
-    if (fd < 0) return 0;
-    n = read(fd, buffer, sizeof(buffer) - 1);
-    if (n <= 0) { close(fd); if (!n) unlink(SMS_SUBMIT_OUTBOX); return 0; }
-    buffer[n] = 0;
-    line = buffer;
-    while (*line == '\n' || *line == '\r') line++;
-    if (!*line) { close(fd); unlink(SMS_SUBMIT_OUTBOX); return 0; }
-    end = strpbrk(line, "\r\n");
-    if (end) {
-        *end = 0; rest = end + 1;
-        while (*rest == '\n' || *rest == '\r') rest++;
-    } else rest = line + strlen(line);
-    keep = strlen(rest);
-    if (keep && lseek(fd, 0, SEEK_SET) >= 0) {
-        size_t left = keep;
-        const char *p = rest;
-        while (left) {
-            ssize_t written = write(fd, p, left);
-            if (written < 0 && errno == EINTR) continue;
-            if (written <= 0) break;
-            p += written; left -= (size_t)written;
-        }
-    }
-    (void)ftruncate(fd, (off_t)keep);
-    close(fd);
-    tab = strchr(line, '\t');
-    if (!tab) return -1;
-    *tab = 0;
-    number_length = strlen(line); text_length = strlen(tab + 1);
-    if (!number_length || !text_length || number_length >= number_capacity ||
-        text_length >= text_capacity) return -1;
-    memcpy(number, line, number_length + 1);
-    memcpy(text, tab + 1, text_length + 1);
     return 1;
 }
 
@@ -965,14 +911,16 @@ static int run_connection(struct runtime *r)
         if (r->mo.active) {
             if (mo_tick(r, now)) return -1;
         } else if (r->registered && r->esp_fd >= 0) {
-            char number[32], text[4096];
+            char number[SMS_OUTBOX_NUMBER_CAPACITY], text[SMS_OUTBOX_TEXT_CAPACITY];
             if (!r->smsc[0] && now >= reload_smsc_at) {
                 (void)reload_nv_smsc(r);
                 reload_smsc_at = now + 15000;
             }
-            int queued = outbox_next(number, sizeof(number), text, sizeof(text));
-            if (queued < 0) LOG("IMS SMS: malformed queue line.\n");
-            else if (queued > 0) (void)mo_start(r, number, text);
+            if (r->smsc[0]) {
+                int queued = sms_outbox_pop(SMS_SUBMIT_OUTBOX, number, sizeof(number), text, sizeof(text));
+                if (queued < 0) LOG("IMS SMS: cannot read next queued message.\n");
+                else if (queued > 0) (void)mo_start(r, number, text);
+            }
         }
         FD_ZERO(&readfds); FD_SET(r->udp_fd, &readfds);
         if (r->esp_fd >= 0) { FD_SET(r->esp_fd, &readfds); if (r->esp_fd > maxfd) maxfd = r->esp_fd; }

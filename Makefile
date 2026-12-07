@@ -113,6 +113,9 @@ build/sms_api.o: src/sms_api.c src/sms_api.h | build
 build/sms_submit.o: src/sms_submit.c src/sms_submit.h src/sms_pdu.h src/sip_message.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
+build/sms_outbox.o: src/sms_outbox.c src/sms_outbox.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+
 build/webpatch-script.h: src/webpatch.js | build
 	sed -e 's/[\\"]/\\&/g' -e 's/^/"/' -e 's/$$/\\n"/' $< > $@
 
@@ -125,11 +128,14 @@ build/mbedtls_%.o: third_party/mbedtls/library/%.c src/zxct_mbedtls_config.h | b
 build/libzxct.a: build/sms_store.o build/at_http.o build/usim.o build/sms_pdu.o build/sms_receipt.o build/sms_report.o build/sms_incoming.o build/sip_message.o build/sip_identity.o build/sip_transaction.o build/ims_digest.o build/ims_challenge.o build/ims_security.o build/ims_register.o build/ims_registration.o build/ims_transport.o build/ims_socket.o build/ims_identity.o build/operator_gate.o build/operator_plmn.o build/sms_submit.o build/ims_app.o build/ims_pdn.o build/ims_activate.o build/esp_null.o build/udp6.o build/modem_info.o build/mbedtls_md.o build/mbedtls_md5.o build/mbedtls_sha1.o build/mbedtls_platform_util.o build/mbedtls_base64.o build/mbedtls_constant_time.o
 	$(AR) rcs $@ $^
 
-build/zxct-ims: build/main.o build/ims_runtime.o build/ims_pdn_interface.o build/sms_api.o build/webpatch.o build/libzxct.a
+build/zxct-ims: build/main.o build/ims_runtime.o build/ims_pdn_interface.o build/sms_api.o build/sms_outbox.o build/webpatch.o build/libzxct.a
 	$(CC) $(CFLAGS) $^ -lsqlite3 -ldl -o $@
 
 build/test_sms_store: tests/test_sms_store.c src/sms_store.c src/sms_store.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test_sms_store.c src/sms_store.c -lsqlite3 -o $@
+
+build/test_sms_outbox: tests/test_sms_outbox.c src/sms_outbox.c src/sms_outbox.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test_sms_outbox.c src/sms_outbox.c -o $@
 
 build/at_http_probe: tests/at_http_probe.c src/at_http.c src/at_http.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/at_http_probe.c src/at_http.c -o $@
@@ -197,10 +203,11 @@ build/test_ims_activate: tests/test_ims_activate.c src/ims_activate.c | build
 build/test_ims_registration: tests/test_ims_registration.c src/ims_registration.c src/ims_register.c src/ims_challenge.c src/ims_security.c src/ims_transport.c src/sip_message.c src/sip_identity.c src/udp6.c src/esp_null.c src/ims_digest.c $(CRYPTO_SOURCES) | build
 	$(CC) $(CPPFLAGS) $(CRYPTO_CPPFLAGS) $(CFLAGS) $^ -o $@
 
-test: build/test_ims_sms_fallback build/test_sip_identity build/test_sms_store build/test_usim build/test_sms_pdu build/test_sip_message build/test_ims_digest build/test_esp_null build/test_udp6 build/test_ims_challenge build/test_modem_info build/test_ims_security build/test_ims_register build/test_ims_transport build/test_sip_transaction build/test_ims_identity build/test_sms_receipt build/test_sms_report build/test_ims_app build/test_ims_pdn build/test_ims_activate build/test_ims_registration
+test: build/test_ims_sms_fallback build/test_sip_identity build/test_sms_store build/test_sms_outbox build/test_usim build/test_sms_pdu build/test_sip_message build/test_ims_digest build/test_esp_null build/test_udp6 build/test_ims_challenge build/test_modem_info build/test_ims_security build/test_ims_register build/test_ims_transport build/test_sip_transaction build/test_ims_identity build/test_sms_receipt build/test_sms_report build/test_ims_app build/test_ims_pdn build/test_ims_activate build/test_ims_registration
 	./build/test_ims_sms_fallback
 	./build/test_sip_identity
 	./build/test_sms_store
+	./build/test_sms_outbox
 	./build/test_usim
 	./build/test_sms_pdu
 	./build/test_sip_message
@@ -235,7 +242,7 @@ build/test_sms_store.arm: tests/test_sms_store.c src/sms_store.c src/sms_store.h
 
 arm-probes: build/at_http_probe.arm build/test_sms_store.arm
 
-ARM_SOURCES = src/main.c src/ims_runtime.c src/ims_app.c src/operator_gate.c src/operator_plmn.c src/modem_info.c src/ims_pdn.c src/ims_pdn_interface.c src/ims_activate.c src/at_http.c src/usim.c src/ims_identity.c src/sip_message.c src/sip_identity.c src/sip_transaction.c src/ims_register.c src/ims_registration.c src/ims_challenge.c src/ims_security.c src/ims_transport.c src/ims_socket.c src/ims_digest.c src/esp_null.c src/udp6.c src/sms_incoming.c src/sms_report.c src/sms_receipt.c src/sms_pdu.c src/sms_store.c src/sms_submit.c src/sms_api.c src/webpatch.c $(CRYPTO_SOURCES)
+ARM_SOURCES = src/main.c src/ims_runtime.c src/ims_app.c src/operator_gate.c src/operator_plmn.c src/modem_info.c src/ims_pdn.c src/ims_pdn_interface.c src/ims_activate.c src/at_http.c src/usim.c src/ims_identity.c src/sip_message.c src/sip_identity.c src/sip_transaction.c src/ims_register.c src/ims_registration.c src/ims_challenge.c src/ims_security.c src/ims_transport.c src/ims_socket.c src/ims_digest.c src/esp_null.c src/udp6.c src/sms_incoming.c src/sms_report.c src/sms_receipt.c src/sms_pdu.c src/sms_store.c src/sms_submit.c src/sms_api.c src/sms_outbox.c src/webpatch.c $(CRYPTO_SOURCES)
 
 build/zxct-ims-http.arm: ARM_CPPFLAGS += -DZXCT_WEB_AT
 

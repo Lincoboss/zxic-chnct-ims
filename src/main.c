@@ -2,6 +2,7 @@
 #include "ims_runtime.h"
 #include "operator_gate.h"
 #include "operator_plmn.h"
+#include "sms_outbox.h"
 #include "sms_submit.h"
 #include "webpatch.h"
 
@@ -69,21 +70,17 @@ static int debug_check_sim(struct at_http *at, const char *password)
 
 static int debug_send(int argc, char **argv)
 {
-    FILE *file;
     static const char usage[] = "Usage: zxct-ims --send <number> <text>\n";
     if (argc != 4) {
         (void)write(STDERR_FILENO, usage, sizeof(usage) - 1);
         return 2;
     }
     (void)mkdir("/mnt/userdata/smsims", 0700);
-    file = fopen(SMS_SUBMIT_OUTBOX, "a");
-    if (!file) {
-        static const char failed[] = "Cannot open the IMS sending queue.\n";
+    if (sms_outbox_push(SMS_SUBMIT_OUTBOX, argv[2], argv[3])) {
+        static const char failed[] = "Cannot queue the IMS SMS. Check the input and storage.\n";
         (void)write(STDERR_FILENO, failed, sizeof(failed) - 1);
         return 2;
     }
-    fprintf(file, "%s\t%s\n", argv[2], argv[3]);
-    fclose(file);
     return 0;
 }
 
