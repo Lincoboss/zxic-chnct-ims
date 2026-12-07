@@ -25,6 +25,31 @@ static unsigned int extension(unsigned int c)
     }
 }
 
+/* Characters that need an escape septet, in the reverse direction. */
+static const struct { unsigned int codepoint; unsigned char septet; } extension_codes[] = {
+    {0x000c, 0x0a}, {0x005e, 0x14}, {0x007b, 0x28}, {0x007d, 0x29},
+    {0x005c, 0x2f}, {0x005b, 0x3c}, {0x007e, 0x3d}, {0x005d, 0x3e},
+    {0x007c, 0x40}, {0x20ac, 0x65}
+};
+
+int sms_gsm7_septets(unsigned int codepoint, unsigned char out[2])
+{
+    size_t i;
+    for (i = 0; i < sizeof(extension_codes) / sizeof(extension_codes[0]); i++) {
+        if (extension_codes[i].codepoint == codepoint) {
+            out[0] = 0x1b; out[1] = extension_codes[i].septet;
+            return 2;
+        }
+    }
+    for (i = 0; i < 128; i++) {
+        if (i != 0x1b && gsm7[i] == codepoint) {
+            out[0] = (unsigned char)i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static unsigned int septet(const unsigned char *p, size_t len, size_t bit)
 {
     size_t pos = bit / 8;

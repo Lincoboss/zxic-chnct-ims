@@ -184,7 +184,7 @@ static int ipc_command(const char *command, char *result, size_t size)
     int key, queue = -1, rc = -1, n, i;
     n = snprintf(request, sizeof(request), "%s\r\n", command);
     if (!ipc_available() || n < 0 || (size_t)n >= sizeof(request)) goto out;
-    for (key = 4402; key <= 4659; key++) {
+    for (key = 4659; key >= 4402; key--) {
         queue = msgget((key_t)key, IPC_CREAT | IPC_EXCL | 0600);
         if (queue >= 0 || errno != EEXIST) break;
     }
@@ -192,7 +192,20 @@ static int ipc_command(const char *command, char *result, size_t size)
     (void)ipc_send_request(key, request, n, 0, 1);
     for (i = 0; i < 300; i++) {
         ssize_t length = msgrcv(queue, &response, sizeof(response.data) - 1, 0, IPC_NOWAIT | MSG_NOERROR);
-        if (length >= 16 && response.data[8] == 0x2f && response.data[9] == 0x15) {
+#ifdef AT_HTTP_DEBUG
+        if (length >= 0) {
+            char dbg[160];
+            int dn = snprintf(dbg, sizeof(dbg), "IPC len=%d ev=%02x%02x f12=%02x text=[%.40s]\n",
+                              (int)length, response.data[8], response.data[9],
+                              response.data[12], (const char *)response.data + 16);
+            if (dn > 0) (void)write(STDERR_FILENO, dbg, (size_t)dn);
+        }
+#endif
+        /* AT 回复事件：0x152f（部分固件）、0x1531（F32 Pro / U10L 实测）、
+           0x1530（U15 实测） */
+        if (length >= 16 && (response.data[8] == 0x2f || response.data[8] == 0x30 ||
+                             response.data[8] == 0x31) &&
+            response.data[9] == 0x15) {
             size_t len = (size_t)length - 16;
             while (len && !response.data[16 + len - 1]) len--;
             if (len < size) { memcpy(result, response.data + 16, len); result[len] = 0; rc = 0; }
@@ -208,14 +221,41 @@ out:
     return rc;
 }
 
+static int looks_like_hash(const char *s)
+{
+    size_t i, n = strlen(s);
+    if (n != 64) return 0;
+    for (i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+            return 0;
+    }
+    return 1;
+}
+
 int at_http_login(struct at_http *client, const char *password)
 {
     char response[4096], result[64];
-    char *encoded = base64(password), *form;
+    char *encoded, *form;
     int rc = -1;
     client->ipc_ready = ipc_available();
     client->failed = 0;
-    if (!encoded) return client->ipc_ready ? 0 : -1;
+    if (client->ipc_ready) {
+        /* 内部 IPC 已可用时不再登录原厂 Web：
+           原厂登录密码只接受明文，而 NV 里存的是哈希，登录必然失败，
+           反复尝试会触发原厂后台的防爆破锁定（“你的账户被锁定”） */
+        client->http_ready = 0;
+        return 0;
+    }
+    if (looks_like_hash(password)) {
+        /* IPC 不可用、而传入的是 NV 里的密码哈希：不发起登录，
+           否则每轮重试都会累积一次失败尝试，把原厂后台锁死 */
+        client->http_ready = 0;
+        (void)write(STDERR_FILENO, "Web login skipped (hash password).\n", 35);
+        return -1;
+    }
+    encoded = base64(password);
+    if (!encoded) return -1;
     form = form_encode(encoded);
     memset(encoded, 0, strlen(encoded)); free(encoded);
     if (form) {

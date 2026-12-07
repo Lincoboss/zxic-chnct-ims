@@ -100,7 +100,7 @@ static int close_channel(struct usim *sim)
 
 int usim_next(struct usim *sim)
 {
-    static const unsigned char select_mf[] = {0, 0xa4, 0, 0, 2, 0x3f, 0};
+    unsigned char select_mf[] = {0, 0xa4, 0, 0, 2, 0x3f, 0};
     unsigned char response[256];
     char result[1024], *p, *end;
     int tries, candidate;
@@ -113,33 +113,58 @@ int usim_next(struct usim *sim)
         sim->visited |= 1 << candidate;
         sim->mode = candidate / 2 + 1;
         sim->transport = candidate % 2 ? AT_TRANSPORT_WEB : AT_TRANSPORT_INTERNAL;
+#ifdef USIM_DEBUG
+        {
+            char dbg[72];
+            int dn = snprintf(dbg, sizeof(dbg), "USIM try cand=%d mode=%d transport=%d\n",
+                              candidate, sim->mode, (int)sim->transport);
+            if (dn > 0) (void)write(STDERR_FILENO, dbg, (size_t)dn);
+        }
+#endif
         if (at_http_command_on(sim->at, sim->transport, "AT", result, sizeof(result)) || !terminal_ok(result)) continue;
-        if (sim->mode <= 2) {
-            if (sim->ccho_uncertain) continue;
-            if (at_http_command_on(sim->at, sim->transport, "AT+CCHO=\"A0000000871002\"", result, sizeof(result))) {
+        /* F32 Pro / U10L 的固件不支持 CCHO：此时不放弃 ZSIM，改用基本通道继续 */
+        if (sim->mode <= 2 && !sim->ccho_uncertain) {
+            if (at_http_command_on(sim->at, sim->transport, "AT+CCHO=\"A0000000871002\"", result, sizeof(result)) ||
+                !terminal_ok(result)) {
                 sim->ccho_uncertain = 1;
-                continue;
-            }
-            if (!terminal_ok(result)) continue;
-            p = result;
-            while (*p) {
-                while (*p == '\r' || *p == '\n' || *p == ' ') p++;
-                if (!strncmp(p, "+CCHO:", 6)) p += 6;
-                while (*p == ' ' || *p == '\t') p++;
-                if (*p >= '0' && *p <= '9') {
-                    long channel = strtol(p, &end, 10);
-                    while (*end == ' ') end++;
-                    if ((*end == '\r' || *end == '\n' || !*end) && channel >= 1 && channel <= 3) {
-                        sim->channel = (int)channel; break;
+            } else {
+                p = result;
+                while (*p) {
+                    while (*p == '\r' || *p == '\n' || *p == ' ') p++;
+                    if (!strncmp(p, "+CCHO:", 6)) p += 6;
+                    while (*p == ' ' || *p == '\t') p++;
+                    if (*p >= '0' && *p <= '9') {
+                        long channel = strtol(p, &end, 10);
+                        while (*end == ' ') end++;
+                        if ((*end == '\r' || *end == '\n' || !*end) && channel >= 1 && channel <= 3) {
+                            sim->channel = (int)channel; break;
+                        }
                     }
+                    while (*p && *p != '\n') p++;
+                    if (*p) p++;
                 }
-                while (*p && *p != '\n') p++;
-                if (*p) p++;
+                if (!sim->channel) sim->ccho_uncertain = 1;
             }
-            if (!sim->channel) { sim->ccho_uncertain = 1; continue; }
         }
         length = sizeof(response);
-        if (!usim_transmit(sim, select_mf, sizeof(select_mf), response, &length)) {
+        /* 必须真的返回 9000 才算通道可用；部分固件会回 6B00 等错误状态，
+           以前被误判为成功，直到读取身份时才失败 */
+        if (((length = sizeof(response)),
+             !usim_transmit(sim, select_mf, sizeof(select_mf), response, &length) &&
+             length >= 2 && response[length - 2] == 0x90 && response[length - 1] == 0) ||
+            /* U15 固件只接受 P2=0x0C，P2=0 会被拒。失败时 usim_transmit 会把
+               长度清零，重试前必须重新给出缓冲区容量。 */
+            (select_mf[3] = 0x0C, length = sizeof(response),
+             !usim_transmit(sim, select_mf, sizeof(select_mf), response, &length) &&
+             length >= 2 && response[length - 2] == 0x90 && response[length - 1] == 0)) {
+#ifdef USIM_DEBUG
+            {
+                char dbg[72];
+                int dn = snprintf(dbg, sizeof(dbg), "USIM select MF ok mode=%d channel=%d\n",
+                                  sim->mode, sim->channel);
+                if (dn > 0) (void)write(STDERR_FILENO, dbg, (size_t)dn);
+            }
+#endif
             sim->aka_failed = 0;
             return 0;
         }
@@ -204,7 +229,9 @@ int usim_transmit(struct usim *sim, const unsigned char *apdu, size_t len,
     *response_len = 0;
     if (sim->mode < 1 || sim->mode > 4 || len < 4 || len > 255 || (apdu[0] & 0x43)) return -1;
     memcpy(data, apdu, len);
-    if (sim->mode <= 2) data[0] |= (unsigned char)sim->channel;
+    /* ZSIM 用第 3 个参数指定逻辑通道，APDU 的 CLA 必须保持 0x00；
+       否则固件不回任何响应（F32 Pro / U10L 实测）。CSIM 才把通道写进 CLA。 */
+    if (sim->mode > 2) data[0] |= (unsigned char)sim->channel;
     if (len == 39 && data[1] == 0x88 && data[2] == 0 && data[3] == 0x81 &&
         data[4] == 34 && data[5] == 16 && data[22] == 16) data[len++] = 0;
     if (data[1] == 0x88) {
@@ -216,12 +243,20 @@ int usim_transmit(struct usim *sim, const unsigned char *apdu, size_t len,
         hex[i * 2] = digits[data[i] >> 4]; hex[i * 2 + 1] = digits[data[i] & 15];
     }
     hex[len * 2] = 0;
-    if (sim->mode == 1) snprintf(command, sizeof(command), "AT+ZSIM=%u,%s,0", (unsigned int)(len * 2), hex);
-    else if (sim->mode == 2) snprintf(command, sizeof(command), "AT+ZSIM=%u,\"%s\",0", (unsigned int)(len * 2), hex);
+    if (sim->mode == 1) snprintf(command, sizeof(command), "AT+ZSIM=%u,%s,%d", (unsigned int)(len * 2), hex, sim->channel);
+    else if (sim->mode == 2) snprintf(command, sizeof(command), "AT+ZSIM=%u,\"%s\",%d", (unsigned int)(len * 2), hex, sim->channel);
     else if (sim->mode == 3) snprintf(command, sizeof(command), "AT+CSIM=%u,%s", (unsigned int)(len * 2), hex);
     else snprintf(command, sizeof(command), "AT+CSIM=%u,\"%s\"", (unsigned int)(len * 2), hex);
     if (data[1] == 0x88) sim->aka_failed = 1;
     if (at_http_command_on(sim->at, sim->transport, command, result, sizeof(result))) {
+#ifdef USIM_DEBUG
+        {
+            char dbg[192];
+            int dn = snprintf(dbg, sizeof(dbg), "USIM cmd fail mode=%d result=[%.120s]\n",
+                              sim->mode, result);
+            if (dn > 0) (void)write(STDERR_FILENO, dbg, (size_t)dn);
+        }
+#endif
         if (data[1] == 0x88) (void)write(STDERR_FILENO, "SIM AUTH AT transport failed.\n", 30);
         return -1;
     }
@@ -255,7 +290,8 @@ int usim_transmit(struct usim *sim, const unsigned char *apdu, size_t len,
     if (*p == '"') p++;
     if (*p == ',') {
         sequence = strtol(p + 1, &end, 10);
-        if (end == p + 1 || sequence != 0) return -1;
+        /* 固件可能回 0，也可能回显请求的逻辑通道号；两者都接受 */
+        if (end == p + 1 || (sequence != 0 && sequence != sim->channel)) return -1;
         p = end;
     }
     if (*p && *p != '\r' && *p != '\n') return -1;

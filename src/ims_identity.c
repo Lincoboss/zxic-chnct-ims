@@ -2,6 +2,7 @@
 #include "operator_plmn.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 struct tlv { unsigned char tag; const unsigned char *value; size_t length, used; };
@@ -19,6 +20,46 @@ static int tlv_read(const unsigned char *data, size_t length, struct tlv *out)
     if (n > length - header) return -1;
     out->value = data + header; out->length = n; out->used = header + n;
     return 0;
+}
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* U15 固件只接受 P2=0x0C 的选择命令（不返回 FCI），文件结构改用 CRSM 读取 */
+static int fcp_via_crsm(struct usim *sim, unsigned int id, unsigned char *out, size_t *length)
+{
+    char command[32], result[1024], *p, *end;
+    size_t used = 0;
+
+    snprintf(command, sizeof(command), "AT+CRSM=192,%u", id);
+    memset(result, 0, sizeof(result));
+    if (at_http_command_on(sim->at, sim->transport, command, result, sizeof(result))) return -1;
+    p = strstr(result, "+CRSM:");
+    if (!p) return -1;
+    p += 6;
+    while (*p == ' ') p++;
+    (void)strtol(p, &end, 10);              /* SW1 */
+    if (*end != ',') return -1;
+    p = end + 1;
+    (void)strtol(p, &end, 10);              /* SW2 */
+    if (*end != ',') return -1;
+    p = end + 1;
+    while (*p && *p != '\r' && *p != '\n') {
+        int hi, lo;
+        if (*p == ' ') { p++; continue; }
+        hi = hexval(p[0]); lo = hexval(p[1]);
+        if (hi < 0 || lo < 0) return -1;
+        if (used + 1 >= *length) return -1;
+        out[used++] = (unsigned char)((hi << 4) | lo);
+        p += 2;
+    }
+    *length = used;
+    return used >= 3 ? 0 : -1;
 }
 
 static int exchange(struct usim *sim, const unsigned char *cmd, size_t cmdlen,
@@ -45,7 +86,19 @@ static int select_file(struct usim *sim, unsigned int id, struct file_info *info
     int rc;
     cmd[5] = (unsigned char)(id >> 8); cmd[6] = (unsigned char)id;
     rc = exchange(sim, cmd, sizeof(cmd), data, &len);
-    if (rc) return rc;
+    if (rc) {
+        /* P2=0x04 被拒（6B00 / CME 6004）时换 0x0C 重试；6A82 是真找不到文件 */
+        if (rc == 1 || cmd[3] == 0x0C) return rc;
+        cmd[3] = 0x0C;
+        len = sizeof(data);
+        rc = exchange(sim, cmd, sizeof(cmd), data, &len);
+        if (rc) return rc;
+    }
+    if (len < 3 || data[0] != 0x62) {
+        /* P2=0x0C 不返回 FCI，文件结构用 CRSM 再取一次 */
+        len = sizeof(data);
+        if (fcp_via_crsm(sim, id, data, &len)) return -1;
+    }
     if (tlv_read(data, len, &outer) || outer.tag != 0x62) return -1;
     memset(info, 0, sizeof(*info));
     while (pos < outer.length) {
@@ -67,6 +120,11 @@ static int select_aid(struct usim *sim, const unsigned char *aid, size_t length)
     size_t n = sizeof(result);
     if (!length || length > 16) return -1;
     cmd[4] = (unsigned char)length; memcpy(cmd + 5, aid, length);
+    if (!exchange(sim, cmd, length + 5, result, &n)) return 0;
+    /* U15 固件对 P2=0x04 的选 AID 返回 6B00，改用 0x0C 重试 */
+    if (cmd[3] == 0x0C) return -1;
+    cmd[3] = 0x0C;
+    n = sizeof(result);
     return exchange(sim, cmd, length + 5, result, &n);
 }
 

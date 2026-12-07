@@ -5,8 +5,6 @@ dir=/mnt/userdata/zxct-ims-start
 current=$(nv get path_sh)
 [ -x /mnt/userdata/zxct-ims ] || [ -f /mnt/userdata/zxct-ims.gz ]
 mkdir -p "$dir" /tmp/zxct-ims-autostart
-cp "$(dirname "$0")/webui.sh" "$dir/webui.sh"
-cp "$(dirname "$0")/webui.js" "$dir/webui.js"
 if [ "$current" = /sbin ] || [ "$current" = "$dir" ]; then
     cp "$(dirname "$0")/global.sh" "$dir/global.sh.next"
     chmod 700 "$dir/global.sh.next"

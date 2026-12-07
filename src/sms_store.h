@@ -2,6 +2,7 @@
 #define SMS_STORE_H
 
 #include <sqlite3.h>
+#include <stddef.h>
 
 struct sms_part {
     /* Stable across retransmissions; distinct for different messages. */
@@ -35,5 +36,15 @@ int sms_store_receive(sqlite3 *db, const struct sms_part *part, int concat_16bit
 
 /* Convert a decoded UTF-8 segment to the vendor's UTF-16BE hex format. */
 int sms_store_encode(const char *utf8, char **hex);
+
+/* Record a mobile-originated message in the vendor table; returns its row id. */
+sqlite3_int64 sms_store_outgoing(sqlite3 *db, const char *number, const char *utf8,
+                                 const char *msg_ref, sqlite3_int64 now);
+
+/* Set the Tag of an outgoing row ("2" sent, "3" failed). */
+int sms_store_outgoing_tag(sqlite3 *db, sqlite3_int64 id, const char *tag);
+
+/* Read the Tag of an outgoing row; returns 0 when found, -1 otherwise. */
+int sms_store_tag(sqlite3 *db, sqlite3_int64 id, char *tag, size_t capacity);
 
 #endif

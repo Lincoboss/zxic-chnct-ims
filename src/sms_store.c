@@ -1,9 +1,12 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "sms_store.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int run(sqlite3 *db, const char *sql)
 {
@@ -325,4 +328,73 @@ int sms_store_encode(const char *utf8, char **hex)
 invalid:
     free(out);
     return SQLITE_MISMATCH;
+}
+
+sqlite3_int64 sms_store_outgoing(sqlite3 *db, const char *number, const char *utf8,
+                                 const char *msg_ref, sqlite3_int64 now)
+{
+    sqlite3_stmt *s = NULL;
+    /* 16 字节而非 8：足够容纳 %02d/%+d 的最坏输出，避免 -Wformat-truncation 误报 */
+    char *hex = NULL, year[16], month[16], day[16], hour[16], minute[16], second[16], zone[16];
+    struct tm local, utc;
+    sqlite3_int64 id = 0;
+    time_t epoch = (time_t)now;
+    int offset;
+    if (!db || !number || !utf8 || !msg_ref || now <= 0) return 0;
+    if (!localtime_r(&epoch, &local) || !gmtime_r(&epoch, &utc)) return 0;
+    offset = (int)(now - mktime(&utc));
+    if (sms_store_encode(utf8, &hex) != SQLITE_OK) return 0;
+    snprintf(year, sizeof(year), "%02d", (local.tm_year + 1900) % 100);
+    snprintf(month, sizeof(month), "%02d", local.tm_mon + 1);
+    snprintf(day, sizeof(day), "%02d", local.tm_mday);
+    snprintf(hour, sizeof(hour), "%02d", local.tm_hour);
+    snprintf(minute, sizeof(minute), "%02d", local.tm_min);
+    snprintf(second, sizeof(second), "%02d", local.tm_sec);
+    snprintf(zone, sizeof(zone), "%+d", offset / 900);
+    if (prepare(db, &s,
+        "INSERT INTO sms(ind,Mem_Store,Tag,Number,Cc_Sms,Cc_Ref,Cc_Total,Cc_Seq,Tp_Dcs,"
+        "Msg_Ref,Content,Sms_Report_Recived,Draft_Group_Id,Year,Month,Day,Hour,Minute,"
+        "Second,TimeZone,Mktime,DisplayMode) VALUES('1','nv','0',?,'0','0','0','0','2',?,?"
+        ",'0','',?,?,?,?,?,?,?,?,'0')") != SQLITE_OK) goto out;
+    bind_text(s, 1, number); bind_text(s, 2, msg_ref); bind_text(s, 3, hex);
+    bind_text(s, 4, year); bind_text(s, 5, month); bind_text(s, 6, day);
+    bind_text(s, 7, hour); bind_text(s, 8, minute); bind_text(s, 9, second);
+    bind_text(s, 10, zone); sqlite3_bind_int64(s, 11, now);
+    if (sqlite3_step(s) == SQLITE_DONE) id = sqlite3_last_insert_rowid(db);
+out:
+    if (s) sqlite3_finalize(s);
+    free(hex);
+    return id;
+}
+
+int sms_store_outgoing_tag(sqlite3 *db, sqlite3_int64 id, const char *tag)
+{
+    sqlite3_stmt *s = NULL;
+    int rc;
+    if (!db || id <= 0 || !tag) return SQLITE_MISUSE;
+    rc = prepare(db, &s, "UPDATE sms SET Tag=? WHERE id=?");
+    if (rc != SQLITE_OK) return rc;
+    bind_text(s, 1, tag); sqlite3_bind_int64(s, 2, id);
+    rc = sqlite3_step(s);
+    sqlite3_finalize(s);
+    return rc == SQLITE_DONE ? SQLITE_OK : rc;
+}
+
+int sms_store_tag(sqlite3 *db, sqlite3_int64 id, char *tag, size_t capacity)
+{
+    sqlite3_stmt *s = NULL;
+    int rc;
+    if (!db || id <= 0 || !tag || !capacity) return -1;
+    rc = prepare(db, &s, "SELECT Tag FROM sms WHERE id=? AND ind LIKE '1%' LIMIT 1");
+    if (rc != SQLITE_OK) return -1;
+    sqlite3_bind_int64(s, 1, id);
+    if (sqlite3_step(s) == SQLITE_ROW) {
+        const unsigned char *value = sqlite3_column_text(s, 0);
+        snprintf(tag, capacity, "%s", value ? (const char *)value : "");
+        rc = 0;
+    } else {
+        rc = -1;
+    }
+    sqlite3_finalize(s);
+    return rc;
 }

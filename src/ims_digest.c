@@ -3,12 +3,19 @@
 #include "mbedtls/md.h"
 #include "mbedtls/md5.h"
 #include "mbedtls/platform_util.h"
+#include "mbedtls/version.h"
 #include <stdio.h>
 #include <string.h>
 
 int ims_md5(const void *data, size_t length, unsigned char digest[16])
 {
+    /* Mbed TLS 2.28 的 mbedtls_md5() 无返回值，需要 _ret 版本；
+       3.x 起 mbedtls_md5() 直接返回状态码，不再提供 _ret。 */
+#if MBEDTLS_VERSION_MAJOR >= 3
     return mbedtls_md5(data, length, digest);
+#else
+    return mbedtls_md5_ret(data, length, digest);
+#endif
 }
 
 int ims_hmac_96(enum ims_integrity algorithm, const void *key, size_t key_length,

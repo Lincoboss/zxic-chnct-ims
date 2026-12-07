@@ -69,26 +69,28 @@ int main(void)
     assert(ims_pdn_acquire(&at, &info) == -1 && activations == 0);
     incomplete_ims = 0;
     ims_active = 0;
-    assert(ims_pdn_acquire(&at, &info) == -1);
-    assert(activations == 1 && closed == 0 && polls == 20);
+    /* 轮询窗口放宽到 45 秒，这里能在窗口内完成激活 */
+    assert(ims_pdn_acquire(&at, &info) == 0);
+    assert(activations == 1 && closed == 1 && polls == 23);
     assert(ims_pdn_acquire(&at, &info) == 0 && info.cid == 3);
-    assert(activations == 1 && closed == 1 && polls == 23 && waits == 21);
+    assert(activations == 1 && closed == 1 && polls == 23 && waits == 22);
     ims_active = 0; no_response = 1; polls = 0; uptime += 61;
     for (i = 0; i < 5; i++) assert(ims_pdn_acquire(&at, &info) == -1);
-    assert(activations == 2 && closed == 2);
+    /* 失败后 20 秒即可重试，5 次调用会各申请一次队列 */
+    assert(activations == 6 && closed == 6);
     no_response = 0; polls = 21;
     assert(ims_pdn_acquire(&at, &info) == 0 && info.cid == 3);
-    assert(activations == 3 && closed == 3);
+    assert(activations == 7 && closed == 7);
     ims_active = 0; no_response = 1; polls = 0; uptime += 61;
-    assert(ims_pdn_acquire(&at, &info) == -1 && activations == 4 && closed == 3);
+    assert(ims_pdn_acquire(&at, &info) == -1 && activations == 8 && closed == 8);
     ims_pdn_cleanup();
-    assert(closed == 4);
+    assert(closed == 8);
     bad_state = 1;
     assert(ims_pdn_acquire(&at, &info) == -1);
-    assert(activations == 4);
+    assert(activations == 8);
     bad_state = 0; ims_active = 0; begin_fails = 1; web_succeeds = 1; uptime += 61;
     assert(ims_pdn_acquire(&at, &info) == 0 && info.cid == 3);
-    assert(activations == 5 && web_calls == 2);
+    assert(activations == 9 && web_calls == 1);
     puts("ims_pdn: ok");
     return 0;
 }

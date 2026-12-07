@@ -1,4 +1,5 @@
 #include "modem_info.h"
+#include "operator_plmn.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -12,15 +13,25 @@ int main(void)
         "\"32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.2\",\"2001:db8::3\"\r\n\r\nOK\r\n";
     struct ims_pdn_info info;
     char imsi[16];
+    /* 默认配置仅电信：联通/移动/广电都应被拒 */
     assert(modem_supported_imsi("\r\n460110123456789\r\n\r\nOK\r\n", imsi) == 0);
     assert(!strcmp(imsi, "460110123456789"));
     assert(modem_supported_imsi("\r\n+CIMI: 460110123456789\r\n\r\nOK\r\n", imsi) == 0);
     assert(!strcmp(imsi, "460110123456789"));
     assert(modem_supported_imsi("\r\n+CIMI: 460001234567890\r\n\r\nOK\r\n", imsi) == -1);
     assert(modem_supported_imsi("\r\n460001234567890\r\n\r\nOK\r\n", imsi) == -1);
+    assert(modem_supported_imsi("460011234567890\r\nOK\r\n", imsi) == -1);
+    assert(modem_supported_imsi("460061234567890\r\nOK\r\n", imsi) == -1);
+    assert(modem_supported_imsi("460091234567890\r\nOK\r\n", imsi) == -1);
+    /* operators= 打开后四大运营商都应被接受，未知 PLMN 仍拒绝 */
+    operator_configure("telecom,unicom,mobile,broadnet");
+    assert(modem_supported_imsi("460001234567890\r\nOK\r\n", imsi) == 0);
     assert(modem_supported_imsi("460011234567890\r\nOK\r\n", imsi) == 0);
     assert(modem_supported_imsi("460061234567890\r\nOK\r\n", imsi) == 0);
     assert(modem_supported_imsi("460091234567890\r\nOK\r\n", imsi) == 0);
+    assert(modem_supported_imsi("460151234567890\r\nOK\r\n", imsi) == 0);
+    assert(modem_supported_imsi("460021234567890\r\nOK\r\n", imsi) == 0);
+    assert(modem_supported_imsi("460201234567890\r\nOK\r\n", imsi) == -1);
     assert(modem_context_active("\r\n+CGACT: 1,1\r\n+CGACT: 2,0\r\n\r\nOK\r\n", 1) == 1);
     assert(modem_context_active("\r\n+CGACT: 1,1\r\n+CGACT: 2,0\r\n\r\nOK\r\n", 2) == 0);
     assert(modem_ims_pdn(response, 2, &info) == 0);
