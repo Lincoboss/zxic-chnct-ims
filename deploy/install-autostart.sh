@@ -5,8 +5,11 @@ dir=/mnt/userdata/zxct-ims-start
 smsims=/mnt/userdata/smsims
 current=$(nv get path_sh)
 [ -x /mnt/userdata/zxct-ims ] || [ -f /mnt/userdata/zxct-ims.gz ]
-mkdir -p "$dir" /tmp/zxct-ims-autostart
+mkdir -p "$dir"
 (umask 077; mkdir -p "$smsims")
+cp "$(dirname "$0")/start.sh" "$dir/start.sh.next"
+chmod 700 "$dir/start.sh.next"
+mv "$dir/start.sh.next" "$dir/start.sh"
 if [ "$current" = /sbin ] || [ "$current" = "$dir" ]; then
     cp "$(dirname "$0")/global.sh" "$dir/global.sh.next"
     chmod 700 "$dir/global.sh.next"

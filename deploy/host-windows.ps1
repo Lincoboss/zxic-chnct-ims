@@ -19,7 +19,7 @@ try {
         if (-not (Test-Path -LiteralPath $program)) { throw '找不到程序文件，请使用完整的部署包或先构建程序。' }
         Invoke-Adb push $program /mnt/userdata/zxct-ims.gz
         Invoke-Adb shell 'mkdir -p /tmp/zxct-deploy'
-        foreach ($file in @('global.sh', 'hook.sh', 'install-autostart.sh')) {
+        foreach ($file in @('global.sh', 'hook.sh', 'start.sh', 'install-autostart.sh')) {
             Invoke-Adb push (Join-Path $PSScriptRoot $file) "/tmp/zxct-deploy/$file"
         }
         Invoke-Adb shell 'sh /tmp/zxct-deploy/install-autostart.sh'
@@ -30,7 +30,7 @@ try {
         Invoke-Adb shell 'mkdir -p /tmp/zxct-deploy'
         Invoke-Adb push (Join-Path $PSScriptRoot 'uninstall-autostart.sh') /tmp/zxct-deploy/uninstall-autostart.sh
         Invoke-Adb shell 'sh /tmp/zxct-deploy/uninstall-autostart.sh'
-        Write-Host '卸载完成。短信数据库和短信功能开关已保留。'
+        Write-Host '卸载完成。原厂短信数据库、功能开关和容量设置已保留。'
         Write-Host '若程序仍在运行，重启设备后会停止。'
     }
 } catch {
