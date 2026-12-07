@@ -26,6 +26,17 @@ if [ "$(nv get need_support_sms)" = no ]; then
     nv set need_support_sms=yes
     [ "$(nv get need_support_sms)" = yes ]
 fi
+# Some firmware versions read the device SMS quota from this key with no default.
+if grep -q sms_nv_capability /lib/libzte_pbm.so 2>/dev/null &&
+   capacity=$(nv get sms_nv_capability); then
+    case "$capacity" in
+        ''|0)
+            nv set sms_nv_capability=100
+            [ "$(nv get sms_nv_capability)" = 100 ]
+            echo "Restored the device SMS capacity to 100."
+            ;;
+    esac
+fi
 nv save
 sync
 if [ -f /tmp/zxct-ims-index.html ]; then
