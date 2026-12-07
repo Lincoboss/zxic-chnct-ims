@@ -973,11 +973,6 @@ int ims_runtime_start(struct at_http *at, const char *imsi, void *context)
     for (;;) {
         identity_status = ims_identity_read(&r->usim, &r->identity);
         if (identity_status >= 0 && (!identity_status || !ims_identity_from_imsi(imsi, &r->identity))) break;
-        /* 读不到 ISIM 身份（如 U15 固件限制）时退回 IMSI 推导身份，继续尝试注册 */
-        if (identity_status < 0 && !ims_identity_from_imsi(imsi, &r->identity)) {
-            LOG("ISIM identity unavailable; using IMSI-derived identity.\n");
-            break;
-        }
         if (usim_next(&r->usim)) { LOG("Cannot read IMS identity.\n"); goto out; }
     }
     if (sms_store_open(&r->db, config.sms_db) != SQLITE_OK) {

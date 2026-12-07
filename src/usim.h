@@ -10,6 +10,7 @@ struct usim {
     int mode;
     enum at_transport transport;
     int candidate, visited, ccho_uncertain, aka_failed;
+    int legacy_zsim, basic_visited;
     int state_loaded, state_pending, state_candidate, preferred;
     unsigned char last_challenge[35];
     struct usim_challenge *challenges;

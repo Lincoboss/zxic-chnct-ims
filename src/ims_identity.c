@@ -35,6 +35,8 @@ static int fcp_via_crsm(struct usim *sim, unsigned int id, unsigned char *out, s
 {
     char command[32], result[1024], *p, *end;
     size_t used = 0;
+    long sw1, sw2;
+    int quoted;
 
     snprintf(command, sizeof(command), "AT+CRSM=192,%u", id);
     memset(result, 0, sizeof(result));
@@ -43,13 +45,16 @@ static int fcp_via_crsm(struct usim *sim, unsigned int id, unsigned char *out, s
     if (!p) return -1;
     p += 6;
     while (*p == ' ') p++;
-    (void)strtol(p, &end, 10);              /* SW1 */
-    if (*end != ',') return -1;
+    sw1 = strtol(p, &end, 10);
+    if (end == p || *end != ',') return -1;
     p = end + 1;
-    (void)strtol(p, &end, 10);              /* SW2 */
-    if (*end != ',') return -1;
+    sw2 = strtol(p, &end, 10);
+    if (end == p || *end != ',' || sw1 != 144 || sw2) return -1;
     p = end + 1;
-    while (*p && *p != '\r' && *p != '\n') {
+    p += strspn(p, " \t");
+    quoted = *p == '"';
+    if (quoted) p++;
+    while (*p && *p != '\r' && *p != '\n' && (!quoted || *p != '"')) {
         int hi, lo;
         if (*p == ' ') { p++; continue; }
         hi = hexval(p[0]); lo = hexval(p[1]);
@@ -58,6 +63,7 @@ static int fcp_via_crsm(struct usim *sim, unsigned int id, unsigned char *out, s
         out[used++] = (unsigned char)((hi << 4) | lo);
         p += 2;
     }
+    if (quoted && *p != '"') return -1;
     *length = used;
     return used >= 3 ? 0 : -1;
 }
@@ -73,6 +79,8 @@ static int exchange(struct usim *sim, const unsigned char *cmd, size_t cmdlen,
         if (usim_transmit(sim, get, sizeof(get), out, length) || *length < 2) return -1;
     }
     if (out[*length - 2] == 0x6a && out[*length - 1] == 0x82) return 1;
+    if (out[*length - 2] == 0x6b ||
+        (out[*length - 2] == 0x6a && out[*length - 1] == 0x86)) return 2;
     if (out[*length - 2] != 0x90 || out[*length - 1] != 0) return -1;
     *length -= 2;
     return 0;
@@ -88,7 +96,7 @@ static int select_file(struct usim *sim, unsigned int id, struct file_info *info
     rc = exchange(sim, cmd, sizeof(cmd), data, &len);
     if (rc) {
         /* P2=0x04 被拒（6B00 / CME 6004）时换 0x0C 重试；6A82 是真找不到文件 */
-        if (rc == 1 || cmd[3] == 0x0C) return rc;
+        if (rc == 1) return rc;
         cmd[3] = 0x0C;
         len = sizeof(data);
         rc = exchange(sim, cmd, sizeof(cmd), data, &len);
@@ -122,7 +130,6 @@ static int select_aid(struct usim *sim, const unsigned char *aid, size_t length)
     cmd[4] = (unsigned char)length; memcpy(cmd + 5, aid, length);
     if (!exchange(sim, cmd, length + 5, result, &n)) return 0;
     /* U15 固件对 P2=0x04 的选 AID 返回 6B00，改用 0x0C 重试 */
-    if (cmd[3] == 0x0C) return -1;
     cmd[3] = 0x0C;
     n = sizeof(result);
     return exchange(sim, cmd, length + 5, result, &n);
@@ -205,7 +212,8 @@ int ims_identity_read(struct usim *sim, struct ims_identity *identity)
     rc = 0;
 out:
     if (select_aid(sim, usim_aid, sizeof(usim_aid))) rc = -1;
-    if (rc < 0) memset(identity, 0, sizeof(*identity));
+    else if (rc < 0) rc = 1;
+    if (rc) memset(identity, 0, sizeof(*identity));
     return rc;
 }
 
