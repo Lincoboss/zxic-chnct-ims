@@ -113,8 +113,11 @@ build/sms_api.o: src/sms_api.c src/sms_api.h | build
 build/sms_submit.o: src/sms_submit.c src/sms_submit.h src/sms_pdu.h src/sip_message.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-build/webpatch.o: src/webpatch.c src/webpatch.h | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+build/webpatch-script.h: src/webpatch.js | build
+	sed -e 's/[\\"]/\\&/g' -e 's/^/"/' -e 's/$$/\\n"/' $< > $@
+
+build/webpatch.o: src/webpatch.c src/webpatch.h build/webpatch-script.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -Ibuild -c $< -o $@
 
 build/mbedtls_%.o: third_party/mbedtls/library/%.c src/zxct_mbedtls_config.h | build
 	$(CC) $(CPPFLAGS) $(CRYPTO_CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
@@ -236,8 +239,8 @@ ARM_SOURCES = src/main.c src/ims_runtime.c src/ims_app.c src/operator_gate.c src
 
 build/zxct-ims-http.arm: ARM_CPPFLAGS += -DZXCT_WEB_AT
 
-build/zxct-ims.arm build/zxct-ims-http.arm: $(ARM_SOURCES) $(wildcard src/*.h) $(wildcard compat/*.h) build/arm-include/sqlite3.h
-	$(ARM_CC) $(ARM_FLAGS) $(ARM_CPPFLAGS) $(CRYPTO_CPPFLAGS) -Ibuild/arm-include $(ARM_SOURCES) -fno-lto -nodefaultlibs -L$(ARM_SYSROOT_LIB) -Wl,-rpath-link,$(ARM_SYSROOT_LIB) -Wl,--dynamic-linker=/lib/ld-uClibc.so.0 -Wl,--no-as-needed -l:libpthread.so.0 -l:libsqlite.so -l:libgcc_s.so.1 -l:libdl.so.0 -l:libc.so.0 -Wl,--as-needed -o $@
+build/zxct-ims.arm build/zxct-ims-http.arm: $(ARM_SOURCES) $(wildcard src/*.h) $(wildcard compat/*.h) build/arm-include/sqlite3.h build/webpatch-script.h
+	$(ARM_CC) $(ARM_FLAGS) $(ARM_CPPFLAGS) $(CRYPTO_CPPFLAGS) -Ibuild -Ibuild/arm-include $(ARM_SOURCES) -fno-lto -nodefaultlibs -L$(ARM_SYSROOT_LIB) -Wl,-rpath-link,$(ARM_SYSROOT_LIB) -Wl,--dynamic-linker=/lib/ld-uClibc.so.0 -Wl,--no-as-needed -l:libpthread.so.0 -l:libsqlite.so -l:libgcc_s.so.1 -l:libdl.so.0 -l:libc.so.0 -Wl,--as-needed -o $@
 	$(ARM_STRIP) $@
 
 build/zxct-ims.arm.gz: build/zxct-ims.arm
